@@ -437,6 +437,10 @@ a.lnk:hover { text-decoration: underline; }
 .pill.ok { color: #16a34a; background: rgba(22, 163, 74, .13); }
 
 .list > * + * { border-top: 1px solid var(--line); }
+.list.plain > * + * { border-top: 0; }
+.field input.half { width: 50%; }
+.site-row { display: grid; grid-template-columns: 1fr 76px 76px; gap: 8px; }
+.site-row .field { min-width: 0; }
 .line { display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 0; }
 .line-label { font-size: 13px; font-weight: 600; min-width: 64px; }
 .line-label.grow, .line > span:nth-child(2) { flex: 1; }

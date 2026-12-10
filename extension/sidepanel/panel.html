@@ -58,22 +58,22 @@
         </div>
         <form id="add-site" class="stack">
           <h3>Add a site</h3>
-          <label class="field"><span>Site</span>
-            <input id="site-domain" type="text" placeholder="youtube.com" spellcheck="false" required>
-          </label>
-          <div class="grid2">
+          <div class="site-row">
+            <label class="field"><span>Site</span>
+              <input id="site-domain" type="text" placeholder="youtube.com" spellcheck="false" required>
+            </label>
             <label class="field"><span>Hours</span><select id="site-h"></select></label>
             <label class="field"><span>Minutes</span><select id="site-m"></select></label>
           </div>
           <label class="field"><span>Exceptions <em>optional</em></span>
             <input id="site-exceptions" type="text" placeholder="music.youtube.com" spellcheck="false">
           </label>
-          <div class="btn-row">
+          <div class="line">
+            <span class="line-label grow">Lowering a limit or adding a site works right away. Raising a limit or removing a site takes effect at the next 3:00 AM reset.</span>
             <button class="btn primary" type="submit">Add site</button>
-            <span id="site-note" class="note"></span>
           </div>
+          <span id="site-note" class="note"></span>
         </form>
-        <p class="hint">Lowering a limit or adding a site works right away. Raising a limit or removing a site takes effect at the next 3:00 AM reset.</p>
       </div>
 
       <div class="card">
@@ -93,7 +93,7 @@
           </label>
           <p id="model-note" class="note"></p>
           <label class="field"><span>Posts to read per site</span>
-            <input id="per-platform" type="number" min="30" max="200" step="10">
+            <input id="per-platform" class="half" type="number" min="30" max="200" step="10">
           </label>
           <div class="btn-row">
             <button id="save-ai" class="btn primary">Save</button>
@@ -106,7 +106,7 @@
           <h2>Connect Accounts</h2>
           <p class="desc">The crawler reads your feeds with the sign-ins saved in this browser.</p>
         </div>
-        <div class="list">
+        <div class="list plain">
           <div class="line"><span class="line-label">X</span><span id="signin-x"></span><button id="login-x" class="btn sm"></button></div>
           <div class="line"><span class="line-label">Threads</span><span id="signin-threads"></span><button id="login-threads" class="btn sm"></button></div>
         </div>
