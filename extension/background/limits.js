@@ -1,0 +1,91 @@
+import { dayKey, nextReset, usageTitle } from '../lib/time.js';
+import { hostOf, siteForHost } from '../lib/sites.js';
+import { getSettings, saveSettings, getUsage, saveUsage } from '../lib/store.js';
+import { applySiteRules, blockedUrl } from '../lib/rules.js';
+import { ALARMS, getSession, focusedTab } from './common.js';
+
+const TICK_CAP_S = 45;
+const shownTitles = new Map();
+
+const isOver = (site, usage) => (usage.seconds[site.id] || 0) >= site.limitMinutes * 60;
+
+export function scheduleReset() {
+  chrome.alarms.create(ALARMS.reset, { when: nextReset() + 1000 });
+}
+
+// rollover — daily reset at 3 AM; applies pending limit changes and removals
+export async function rollover() {
+  const usage = await getUsage();
+  const today = dayKey();
+  if (usage.day === today) return usage;
+  const settings = await getSettings();
+  settings.sites = settings.sites
+    .filter(s => !s.pendingRemove)
+    .map(s => (s.pendingLimit != null ? { ...s, limitMinutes: s.pendingLimit, pendingLimit: null } : s));
+  await saveSettings(settings);
+  const fresh = { day: today, seconds: {}, runs: 0 };
+  await saveUsage(fresh);
+  await syncSiteRules();
+  scheduleReset();
+  return fresh;
+}
+
+export async function syncSiteRules() {
+  const [settings, usage] = await Promise.all([getSettings(), getUsage()]);
+  const over = settings.sites.filter(s => isOver(s, usage));
+  await showUsage(settings, usage);
+  await applySiteRules(over);
+  if (!over.length) return;
+  for (const t of await chrome.tabs.query({})) {
+    const site = siteForHost(hostOf(t.url), over);
+    if (site) chrome.tabs.update(t.id, { url: blockedUrl(`r=limit&d=${encodeURIComponent(site.domain)}`) }).catch(() => {});
+  }
+}
+
+// showUsage — per-tab icon hover text for the site in that tab
+async function showUsage(settings, usage, tabs) {
+  for (const t of tabs ?? await chrome.tabs.query({})) {
+    const site = siteForHost(hostOf(t.url), settings.sites);
+    const title = usageTitle(site, site ? usage.seconds[site.id] || 0 : 0);
+    if (shownTitles.get(t.id) === title) continue;
+    shownTitles.set(t.id, title);
+    chrome.action.setTitle({ tabId: t.id, title }).catch(() => {});
+  }
+}
+
+export async function refreshTabTitle(tab) {
+  shownTitles.delete(tab.id);
+  const [settings, usage] = await Promise.all([getSettings(), getUsage()]);
+  await showUsage(settings, usage, [tab]);
+}
+
+export const forgetTabTitle = tabId => shownTitles.delete(tabId);
+
+// trackUsage — counts the focused active tab while the user is active, and audible tabs
+export async function trackUsage() {
+  const now = Date.now();
+  const { lastTick } = await getSession();
+  await chrome.storage.session.set({ lastTick: now });
+  if (!lastTick) return;
+  const elapsed = Math.min((now - lastTick) / 1000, TICK_CAP_S);
+  const settings = await getSettings();
+  if (!settings.sites.length) return;
+  const hosts = new Set();
+  if ((await chrome.idle.queryState(60)) === 'active') {
+    const tab = await focusedTab();
+    if (tab) hosts.add(hostOf(tab.url));
+  }
+  for (const t of await chrome.tabs.query({ audible: true })) hosts.add(hostOf(t.url));
+  const hit = new Set([...hosts].map(h => siteForHost(h, settings.sites)).filter(Boolean));
+  if (!hit.size) return;
+  const usage = await getUsage();
+  let crossed = false;
+  for (const s of hit) {
+    const wasOver = isOver(s, usage);
+    usage.seconds[s.id] = (usage.seconds[s.id] || 0) + elapsed;
+    if (!wasOver && isOver(s, usage)) crossed = true;
+  }
+  await saveUsage(usage);
+  await showUsage(settings, usage);
+  if (crossed) await syncSiteRules();
+}

@@ -442,3 +442,14 @@ test('usageTitle', () => {
   assert.equal(usageTitle(site, 90 * 60, 'S'), 'S\nYoutube\n1h / 1h\n[▓▓▓▓▓▓▓▓▓▓▓▓]');
   assert.equal(usageTitle(null, 0, 'S'), 'S');
 });
+
+test('platform lookup by host', async () => {
+  const { platformForHost, platformLabel, AUTH_COOKIES } = await import('../extension/lib/platforms.js');
+  assert.equal(platformForHost('x.com'), 'x');
+  assert.equal(platformForHost('mobile.twitter.com'), 'x');
+  assert.equal(platformForHost('www.threads.com'), 'threads');
+  assert.equal(platformForHost('threads.net'), 'threads');
+  assert.equal(platformForHost('youtube.com'), null);
+  assert.equal(platformLabel('threads'), 'Threads');
+  assert.deepEqual(AUTH_COOKIES, ['auth_token', 'sessionid']);
+});

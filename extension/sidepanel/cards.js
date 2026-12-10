@@ -1,14 +1,4 @@
-export function h(tag, props = {}, ...kids) {
-  const el = document.createElement(tag);
-  for (const [k, v] of Object.entries(props)) {
-    if (v == null || v === false) continue;
-    if (k.startsWith('on')) el.addEventListener(k.slice(2), v);
-    else if (k === 'class') el.className = v;
-    else el.setAttribute(k, v === true ? '' : v);
-  }
-  for (const kid of kids.flat()) if (kid != null && kid !== false) el.append(kid);
-  return el;
-}
+import { h } from './ui.js';
 
 const ICONS = {
   reply: '<path d="M4.5 11.2c0-4 3.4-7 7.6-7h.3c4.1 0 7.1 3 7.1 6.9 0 4-3.2 7.1-7.4 7.1H9.9l-4.6 2.6v-3.4a6.8 6.8 0 0 1-.8-3.3z"/>',
