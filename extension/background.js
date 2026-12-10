@@ -1,0 +1,614 @@
+import { dayKey, nextReset, fmtClock } from './lib/time.js';
+import { FEED_DOMAINS, hostOf, hostMatches, isFeedHost, isFeedHome, isViewerAllowed, siteForHost } from './lib/sites.js';
+import { MAX_RUNS, UNBLOCK_MS, UNBLOCK_GAP_MS, CACHE_KEYS, getSettings, saveSettings, getUsage, saveUsage, getUnblock, unblockState, unblockOpen } from './lib/store.js';
+import { applyFeedRules, applySiteRules, blockedUrl } from './lib/rules.js';
+import { parsePayload } from './lib/parse.js';
+import { curate } from './lib/gemini.js';
+
+const NATIVE_HOST = 'com.socmedblocker.helper';
+const PLATFORMS = [
+  { id: 'x', url: 'https://x.com/home' },
+  { id: 'threads', url: 'https://www.threads.com/' },
+];
+const LOGIN_URLS = { x: 'https://x.com/i/flow/login', threads: 'https://www.threads.com/login' };
+const AUTH = {
+  x: { domains: ['x.com', 'twitter.com'], name: 'auth_token' },
+  threads: { domains: ['threads.com', 'threads.net'], name: 'sessionid' },
+};
+const LOGIN_WINDOW_MS = 10 * 60000;
+const FEED_MATCHES = FEED_DOMAINS.map(d => `*://*.${d}/*`);
+const STALL_MS = 20000;
+const PLATFORM_MAX_MS = 4 * 60000;
+const MIN_POSTS = 10;
+const TICK_CAP_S = 45;
+
+let crawl = null;
+let busy = false;
+let noteChain = Promise.resolve();
+let aiAbort = null;
+const LABEL = { x: 'X', threads: 'Threads' };
+
+// note — appends a line to the Last run details report
+function note(text) {
+  const at = Date.now();
+  noteChain = noteChain.then(async () => {
+    const { lastRun } = await chrome.storage.local.get('lastRun');
+    const run = lastRun || { startedAt: at, lines: [] };
+    run.lines.push(`+${((at - run.startedAt) / 1000).toFixed(1)}s ${text}`);
+    await chrome.storage.local.set({ lastRun: run });
+  }).catch(() => {});
+  return noteChain;
+}
+
+async function startRunLog(settings) {
+  const { version } = chrome.runtime.getManifest();
+  await chrome.storage.local.set({ lastRun: { startedAt: Date.now(), lines: [] } });
+  note(`Socmed Snip & Block ${version}, ${navigator.userAgent.match(/(Chrome|Brave)\/[\d.]+/)?.[0] || ''}; read ${settings.postsPerPlatform}/site, model ${settings.model}`);
+}
+
+const session = () => chrome.storage.session.get({ crawlTab: null, crawlWindow: null, viewerTabs: [], loginTabs: {}, lastTick: 0 });
+const windowOpen = async () => unblockOpen(unblockState(await getUnblock()));
+
+async function refreshFeedRules() {
+  const s = await session();
+  await applyFeedRules({ crawlTab: s.crawlTab, viewerTabs: s.viewerTabs, loginTabs: activeLoginTabs(s), open: await windowOpen() });
+}
+
+const setCrawlState = state => chrome.storage.local.set({ crawlState: { ...state, updatedAt: Date.now() } });
+
+function withKeepAlive(fn) {
+  const t = setInterval(() => chrome.runtime.getPlatformInfo(), 20000);
+  return Promise.resolve().then(fn).finally(() => clearInterval(t));
+}
+
+// rollover — daily reset at 3am
+async function rollover() {
+  const usage = await getUsage();
+  const today = dayKey();
+  if (usage.day === today) return usage;
+  const settings = await getSettings();
+  settings.sites = settings.sites
+    .filter(s => !s.pendingRemove)
+    .map(s => (s.pendingLimit != null ? { ...s, limitMinutes: s.pendingLimit, pendingLimit: null } : s));
+  await saveSettings(settings);
+  const fresh = { day: today, seconds: {}, runs: 0 };
+  await saveUsage(fresh);
+  await syncSiteRules();
+  scheduleReset();
+  return fresh;
+}
+
+function scheduleReset() {
+  chrome.alarms.create('reset', { when: nextReset() + 1000 });
+}
+
+async function syncSiteRules() {
+  const [settings, usage] = await Promise.all([getSettings(), getUsage()]);
+  const over = settings.sites.filter(s => (usage.seconds[s.id] || 0) >= s.limitMinutes * 60);
+  await applySiteRules(over);
+  if (!over.length) return;
+  for (const t of await chrome.tabs.query({})) {
+    const site = siteForHost(hostOf(t.url), over);
+    if (site) chrome.tabs.update(t.id, { url: blockedUrl(`r=limit&d=${encodeURIComponent(site.domain)}`) }).catch(() => {});
+  }
+}
+
+// trackUsage — counts focused+active tab and audible tabs
+async function trackUsage() {
+  const now = Date.now();
+  const { lastTick } = await session();
+  await chrome.storage.session.set({ lastTick: now });
+  if (!lastTick) return;
+  const elapsed = Math.min((now - lastTick) / 1000, TICK_CAP_S);
+  const settings = await getSettings();
+  if (!settings.sites.length) return;
+  const hosts = new Set();
+  if ((await chrome.idle.queryState(60)) === 'active') {
+    const win = await chrome.windows.getLastFocused().catch(() => null);
+    if (win?.focused) {
+      const [tab] = await chrome.tabs.query({ active: true, windowId: win.id });
+      if (tab) hosts.add(hostOf(tab.url));
+    }
+  }
+  for (const t of await chrome.tabs.query({ audible: true })) hosts.add(hostOf(t.url));
+  const hit = new Set();
+  for (const h of hosts) {
+    const s = siteForHost(h, settings.sites);
+    if (s) hit.add(s);
+  }
+  if (!hit.size) return;
+  const usage = await getUsage();
+  let crossed = false;
+  for (const s of hit) {
+    const before = usage.seconds[s.id] || 0;
+    usage.seconds[s.id] = before + elapsed;
+    if (before < s.limitMinutes * 60 && usage.seconds[s.id] >= s.limitMinutes * 60) crossed = true;
+  }
+  await saveUsage(usage);
+  if (crossed) await syncSiteRules();
+}
+
+// heartbeat — tells the Mac helper the extension is alive
+async function heartbeat() {
+  const settings = await getSettings();
+  const block = [...FEED_DOMAINS, ...settings.sites.map(s => s.domain)];
+  const allow = [...new Set(settings.sites.flatMap(s => s.exceptions))];
+  let helper = 'ok';
+  let helperUninstall = false;
+  try {
+    const r = await chrome.runtime.sendNativeMessage(NATIVE_HOST, { block: block.join('\n'), allow: allow.join('\n') });
+    helperUninstall = Boolean(r?.uninstall);
+  } catch {
+    helper = 'missing';
+  }
+  await chrome.storage.session.set({ helper, helperUninstall });
+}
+
+async function tick() {
+  await rollover();
+  await expireLoginTabs();
+  await checkUnblock();
+  await trackUsage();
+  await heartbeat();
+}
+
+const activeLoginTabs = s => Object.entries(s.loginTabs)
+  .filter(([, v]) => !v.done && v.until > Date.now())
+  .map(([id]) => Number(id));
+
+async function guardTab(tabId, url, reason = 'r=feed') {
+  const s = await session();
+  const login = s.loginTabs[tabId];
+  if (login?.done && url.startsWith(blockedUrl('r=feed'))) {
+    chrome.tabs.update(tabId, { url: blockedUrl(`r=signedin&p=${login.platform}`) }).catch(() => {});
+    return;
+  }
+  if (!isFeedHost(hostOf(url))) return;
+  if (tabId === s.crawlTab) return;
+  if (activeLoginTabs(s).includes(tabId)) return;
+  if (!isFeedHome(url) && await windowOpen()) return;
+  if (s.viewerTabs.includes(tabId) && isViewerAllowed(url)) return;
+  const query = login?.done ? `r=signedin&p=${login.platform}` : reason;
+  chrome.tabs.update(tabId, { url: blockedUrl(query) }).catch(() => {});
+}
+
+async function openViewer(url) {
+  if (!isViewerAllowed(url)) throw new Error('That link can\'t be opened.');
+  const tab = await chrome.tabs.create({ url: 'about:blank' });
+  const s = await session();
+  await chrome.storage.session.set({ viewerTabs: [...s.viewerTabs, tab.id] });
+  await refreshFeedRules();
+  await chrome.tabs.update(tab.id, { url });
+}
+
+async function openInCurrentTab(url, windowId) {
+  if (!isViewerAllowed(url)) throw new Error('That link can\'t be opened.');
+  const [tab] = windowId != null ? await chrome.tabs.query({ active: true, windowId }) : [];
+  if (!tab) return openViewer(url);
+  const s = await session();
+  if (!s.viewerTabs.includes(tab.id)) await chrome.storage.session.set({ viewerTabs: [...s.viewerTabs, tab.id] });
+  await refreshFeedRules();
+  await chrome.tabs.update(tab.id, { url });
+}
+
+// toggleUnblock — starts, pauses or resumes the 15-minute window on X and Threads
+async function toggleUnblock() {
+  let u = await getUnblock();
+  const st = unblockState(u);
+  if (st.status === 'cooldown') throw new Error(`Your next 15 minutes start at ${fmtClock(st.until)}.`);
+  if (st.status === 'expired') return endUnblock();
+  if (st.fresh) u = { usedMs: 0, runningSince: null, cooldownUntil: 0 };
+  if (st.status === 'running') {
+    u = { ...u, usedMs: u.usedMs + Date.now() - u.runningSince, runningSince: null };
+    chrome.alarms.clear('unblock-end');
+    clearTimeout(unblockTimer);
+  } else {
+    u = { ...u, runningSince: Date.now() };
+    scheduleUnblockEnd(st.leftMs);
+  }
+  await chrome.storage.local.set({ unblock: u });
+  await refreshFeedRules();
+}
+
+let unblockTimer = null;
+function scheduleUnblockEnd(ms) {
+  chrome.alarms.create('unblock-end', { when: Date.now() + ms });
+  clearTimeout(unblockTimer);
+  unblockTimer = setTimeout(() => ready.then(checkUnblock), ms + 200);
+}
+
+async function checkUnblock() {
+  const st = unblockState(await getUnblock());
+  if (st.status === 'expired') await endUnblock();
+  else if (st.status === 'running' && !unblockTimer) scheduleUnblockEnd(st.leftMs);
+}
+
+async function endUnblock() {
+  clearTimeout(unblockTimer);
+  unblockTimer = null;
+  chrome.alarms.clear('unblock-end');
+  await chrome.storage.local.set({ unblock: { usedMs: UNBLOCK_MS, runningSince: null, cooldownUntil: Date.now() + UNBLOCK_GAP_MS } });
+  await refreshFeedRules();
+  for (const t of await chrome.tabs.query({ url: FEED_MATCHES })) guardTab(t.id, t.url, 'r=window-ended');
+}
+
+// openLogin — tab may reach any X/Threads page until signed in or LOGIN_WINDOW_MS passes
+async function openLogin(platform) {
+  if (!AUTH[platform]) throw new Error('Unknown site.');
+  if ((await signInStatus())[platform]) return { already: true };
+  const tab = await chrome.tabs.create({ url: 'about:blank' });
+  const s = await session();
+  await chrome.storage.session.set({ loginTabs: { ...s.loginTabs, [tab.id]: { platform, until: Date.now() + LOGIN_WINDOW_MS } } });
+  await refreshFeedRules();
+  await chrome.tabs.update(tab.id, { url: LOGIN_URLS[platform] });
+}
+
+async function finishLogins(platform) {
+  const s = await session();
+  const ids = Object.entries(s.loginTabs).filter(([, v]) => v.platform === platform && !v.done).map(([id]) => Number(id));
+  if (!ids.length) return;
+  const loginTabs = { ...s.loginTabs };
+  for (const id of ids) loginTabs[id] = { ...loginTabs[id], done: true };
+  await chrome.storage.session.set({ loginTabs });
+  await refreshFeedRules();
+  for (const id of ids) chrome.tabs.update(id, { url: blockedUrl(`r=signedin&p=${platform}`) }).catch(() => {});
+}
+
+async function expireLoginTabs() {
+  const s = await session();
+  const expired = Object.entries(s.loginTabs).filter(([, v]) => !v.done && v.until <= Date.now()).map(([id]) => Number(id));
+  if (!expired.length) return;
+  const loginTabs = { ...s.loginTabs };
+  for (const id of expired) delete loginTabs[id];
+  await chrome.storage.session.set({ loginTabs });
+  await refreshFeedRules();
+  for (const id of expired) {
+    const tab = await chrome.tabs.get(id).catch(() => null);
+    if (tab && isFeedHost(hostOf(tab.url))) chrome.tabs.update(id, { url: blockedUrl('r=feed') }).catch(() => {});
+  }
+}
+
+const cookieHost = c => c.domain.replace(/^\./, '');
+
+function platformForCookie(c) {
+  return Object.keys(AUTH).find(p => AUTH[p].name === c.name && AUTH[p].domains.some(d => hostMatches(cookieHost(c), d))) || null;
+}
+
+// signInStatus — checks that the session cookie exists, never reads its value
+async function signInStatus() {
+  const out = {};
+  for (const [p, { domains, name }] of Object.entries(AUTH)) {
+    out[p] = false;
+    for (const domain of domains) {
+      if ((await chrome.cookies.getAll({ domain, name })).length) out[p] = true;
+    }
+  }
+  return out;
+}
+
+async function signOut(platform) {
+  if (!AUTH[platform]) throw new Error('Unknown site.');
+  if (crawl) throw new Error('Wait for the current run to finish.');
+  for (const domain of AUTH[platform].domains) {
+    for (const c of await chrome.cookies.getAll({ domain })) {
+      await chrome.cookies.remove({ url: `https://${cookieHost(c)}${c.path}`, name: c.name, storeId: c.storeId }).catch(() => {});
+    }
+  }
+}
+
+// crawl — opens a popup window, scrolls X then Threads, collects posts
+async function startCrawl() {
+  if (crawl || busy) throw new Error('Already running.');
+  const settings = await getSettings();
+  if (!settings.apiKey) throw new Error('Add your Gemini API key in Settings first.');
+  const usage = await rollover();
+  if (usage.runs >= MAX_RUNS) throw new Error('No runs left today.');
+  crawl = {
+    posts: new Map(),
+    counts: { x: 0, threads: 0 },
+    target: settings.postsPerPlatform,
+    platform: null,
+    cancelled: false,
+    windowClosed: false,
+    lastNew: 0,
+    lastWrite: 0,
+  };
+  busy = true;
+  await startRunLog(settings);
+  withKeepAlive(runCrawl).catch(e => setCrawlState({ status: 'error', stage: 'crawl', message: e.message })).finally(() => {
+    crawl = null;
+    busy = false;
+  });
+}
+
+async function runCrawl() {
+  try {
+    await setCrawlState({ status: 'crawling', platform: 'x', counts: crawl.counts, target: crawl.target });
+    const win = await chrome.windows.create({ url: 'about:blank', type: 'popup', focused: false, width: 520, height: 860 });
+    for (let i = 0; i < 4; i++) {
+      await chrome.windows.update(win.id, { state: 'minimized' }).catch(() => {});
+      if ((await chrome.windows.get(win.id).catch(() => ({}))).state === 'minimized') break;
+      await new Promise(r => setTimeout(r, 300));
+    }
+    note(`Crawler window ${(await chrome.windows.get(win.id).catch(() => ({}))).state || 'unknown'}`);
+    crawl.windowId = win.id;
+    crawl.tabId = win.tabs[0].id;
+    await chrome.tabs.update(crawl.tabId, { muted: true }).catch(() => {});
+    await chrome.storage.session.set({ crawlTab: crawl.tabId, crawlWindow: win.id });
+    await refreshFeedRules();
+    for (const p of PLATFORMS) {
+      if (crawl.cancelled || crawl.windowClosed) break;
+      await crawlPlatform(p);
+    }
+  } catch (e) {
+    await endCrawlWindow();
+    return setCrawlState({ status: 'error', stage: 'crawl', message: e.message });
+  }
+  await endCrawlWindow();
+  if (crawl.cancelled) {
+    note('Cancelled');
+    return setCrawlState({ status: 'idle' });
+  }
+  const posts = [...crawl.posts.values()];
+  note(`Crawl finished: X ${crawl.counts.x}, Threads ${crawl.counts.threads}`);
+  if (posts.length < MIN_POSTS) {
+    return setCrawlState({
+      status: 'error',
+      stage: 'crawl',
+      message: `Only ${posts.length} posts could be read. Make sure you're signed in to X and Threads (Settings → Sign in) and try again. This didn't use up a run.`,
+    });
+  }
+  const usage = await getUsage();
+  usage.runs += 1;
+  await saveUsage(usage);
+  await chrome.storage.local.set({ rawPosts: { posts, counts: { ...crawl.counts }, crawledAt: Date.now() } });
+  await summarize();
+}
+
+function liveState() {
+  return { status: 'crawling', platform: crawl.platform, counts: crawl.counts, target: crawl.target, visible: crawl.visible };
+}
+
+async function showCrawlWindow(reason) {
+  if (!crawl || crawl.visible) return;
+  note(`${LABEL[crawl.platform]}: background loading failed (${reason}), showing window and scrolling`);
+  crawl.visible = true;
+  crawl.lastNew = Date.now();
+  await chrome.windows.update(crawl.windowId, { state: 'normal' }).catch(() => {});
+  await chrome.windows.update(crawl.windowId, { width: 520, height: 860, focused: true }).catch(() => {});
+  chrome.tabs.sendMessage(crawl.tabId, { type: 'crawler:scroll' }).catch(() => {});
+  setCrawlState(liveState());
+}
+
+async function crawlPlatform(p) {
+  crawl.platform = p.id;
+  crawl.platformDone = false;
+  crawl.lastNew = Date.now();
+  if (crawl.visible) {
+    crawl.visible = false;
+    await chrome.windows.update(crawl.windowId, { state: 'minimized' }).catch(() => {});
+  }
+  const started = Date.now();
+  setCrawlState(liveState());
+  note(`${LABEL[p.id]}: opening feed`);
+  return new Promise(resolve => {
+    const timer = setInterval(() => {
+      const now = Date.now();
+      const reason = crawl.counts[p.id] >= crawl.target ? 'reached target'
+        : now - crawl.lastNew > STALL_MS ? `no new posts for ${STALL_MS / 1000}s`
+        : now - started > PLATFORM_MAX_MS ? 'time limit'
+        : crawl.platformDone ? 'site has no more posts'
+        : crawl.cancelled ? 'cancelled'
+        : crawl.windowClosed ? 'window closed'
+        : null;
+      if (!reason) return;
+      clearInterval(timer);
+      note(`${LABEL[p.id]}: stopped (${reason}) with ${crawl.counts[p.id]} posts`);
+      chrome.tabs.sendMessage(crawl.tabId, { type: 'crawler:stop' }).catch(() => {});
+      crawl.platform = null;
+      resolve();
+    }, 1000);
+    chrome.tabs.update(crawl.tabId, { url: p.url }).catch(() => { crawl.windowClosed = true; });
+  });
+}
+
+async function endCrawlWindow() {
+  const { crawlWindow } = await session();
+  if (crawlWindow != null) await chrome.windows.remove(crawlWindow).catch(() => {});
+  await chrome.storage.session.set({ crawlTab: null, crawlWindow: null });
+  await refreshFeedRules();
+}
+
+function handlePayload(msg, sender) {
+  if (!crawl?.platform || sender.tab?.id !== crawl.tabId) return;
+  const host = hostOf(sender.url || sender.tab.url);
+  const platform = hostMatches(host, 'x.com') || hostMatches(host, 'twitter.com') ? 'x' : 'threads';
+  if (platform !== crawl.platform) return;
+  let added = 0;
+  for (const post of parsePayload(platform, msg.body)) {
+    if (crawl.posts.has(post.id)) continue;
+    crawl.posts.set(post.id, post);
+    crawl.counts[platform] += 1;
+    added += 1;
+  }
+  if (!added) return;
+  note(`${LABEL[platform]}: +${added} posts (${crawl.counts[platform]})`);
+  crawl.lastNew = Date.now();
+  if (Date.now() - crawl.lastWrite > 700) {
+    crawl.lastWrite = Date.now();
+    setCrawlState(liveState());
+  }
+}
+
+async function summarize() {
+  const { rawPosts } = await chrome.storage.local.get('rawPosts');
+  if (!rawPosts?.posts?.length) throw new Error('No saved posts to summarize.');
+  await setCrawlState({ status: 'summarizing', counts: rawPosts.counts });
+  try {
+    const settings = await getSettings();
+    note('Sending to Gemini');
+    const { goodModel } = await chrome.storage.local.get('goodModel');
+    const abort = new AbortController();
+    aiAbort = abort;
+    const results = await Promise.all(['x', 'threads'].map(async platform => {
+      const posts = rawPosts.posts.filter(p => p.platform === platform);
+      if (!posts.length) return { items: [], model: settings.model };
+      const t0 = Date.now();
+      const secs = () => ((Date.now() - t0) / 1000).toFixed(1);
+      try {
+        const r = await curate(posts, settings, { signal: abort.signal, prefer: goodModel, onRetry: msg => note(`Gemini ${LABEL[platform]}: ${msg}`) });
+        note(`Gemini ${LABEL[platform]}: ${posts.length} posts → ${r.items.length} groups (${r.unsorted} left unsorted) in ${secs()}s, model ${r.model}${r.retried ? ', changed thinking setting' : ''}`);
+        return r;
+      } catch (e) {
+        if (!abort.signal.aborted) {
+          note(`Gemini ${LABEL[platform]}: failed after ${secs()}s: ${e.message}`);
+          abort.abort();
+        }
+        throw e;
+      }
+    })).finally(() => { if (aiAbort === abort) aiAbort = null; });
+    const items = results.flatMap(r => r.items);
+    const used = results.find(r => r.items.length)?.model;
+    if (used) await chrome.storage.local.set({ goodModel: used });
+    await chrome.storage.local.set({
+      digest: { createdAt: Date.now(), crawledAt: rawPosts.crawledAt, counts: rawPosts.counts, total: rawPosts.posts.length, items },
+    });
+    await setCrawlState({ status: 'idle', doneAt: Date.now() });
+  } catch (e) {
+    await setCrawlState({ status: 'error', stage: 'ai', message: e.message });
+  }
+}
+
+async function retrySummary() {
+  if (crawl || busy) throw new Error('Already running.');
+  busy = true;
+  withKeepAlive(summarize)
+    .catch(e => setCrawlState({ status: 'error', stage: 'ai', message: e.message }))
+    .finally(() => { busy = false; });
+}
+
+async function handle(msg, sender) {
+  await ready;
+  switch (msg?.type) {
+    case 'relay:hello': {
+      const s = await session();
+      const id = sender.tab?.id;
+      if (crawl && id === s.crawlTab) return { role: 'crawler' };
+      return { role: s.viewerTabs.includes(id) ? 'viewer' : activeLoginTabs(s).includes(id) ? 'login' : 'none' };
+    }
+    case 'relay:payload': return handlePayload(msg, sender);
+    case 'relay:need-visible':
+      if (crawl && sender.tab?.id === crawl.tabId) await showCrawlWindow(msg.reason);
+      return;
+    case 'relay:note':
+      if (crawl?.platform && sender.tab?.id === crawl.tabId) note(`${LABEL[crawl.platform]}: ${String(msg.text).slice(0, 500)}`);
+      return;
+    case 'relay:alive':
+      if (crawl?.platform && sender.tab?.id === crawl.tabId) crawl.lastNew = Date.now();
+      return;
+    case 'relay:resumed':
+      if (crawl?.visible && sender.tab?.id === crawl.tabId) {
+        crawl.visible = false;
+        await chrome.windows.update(crawl.windowId, { state: 'minimized' }).catch(() => {});
+        note(`${LABEL[crawl.platform]}: window minimized again`);
+        setCrawlState(liveState());
+      }
+      return;
+    case 'relay:done':
+      if (crawl && sender.tab?.id === crawl.tabId) crawl.platformDone = true;
+      return;
+    case 'crawl:start': return startCrawl();
+    case 'crawl:cancel': if (crawl) crawl.cancelled = true; return;
+    case 'summarize:retry': return retrySummary();
+    case 'open:post': return openInCurrentTab(msg.url, msg.windowId);
+    case 'open:login': return openLogin(msg.platform);
+    case 'unblock:toggle': return toggleUnblock();
+    case 'unblock:state': {
+      const st = unblockState(await getUnblock());
+      const s = await session();
+      const id = sender.tab?.id;
+      const exempt = (crawl && id === s.crawlTab) || activeLoginTabs(s).includes(id) || (s.viewerTabs.includes(id) && isViewerAllowed(msg.url || ''));
+      return { ...st, cover: !exempt && st.status !== 'running' };
+    }
+    case 'signout': return signOut(msg.platform);
+    case 'signin:status': return signInStatus();
+    case 'cache:clear':
+      await chrome.storage.local.remove(CACHE_KEYS);
+      if (!busy) await setCrawlState({ status: 'idle' });
+      return;
+    case 'sites:changed':
+      await syncSiteRules();
+      await heartbeat();
+      return;
+    case 'helper:check': return heartbeat();
+  }
+}
+
+async function init() {
+  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {});
+  if (!(await chrome.alarms.get('tick'))) chrome.alarms.create('tick', { periodInMinutes: 0.5 });
+  scheduleReset();
+  chrome.alarms.clear('inbox-end');
+  await checkUnblock();
+  const { crawlState } = await chrome.storage.local.get('crawlState');
+  if (!crawl && ['crawling', 'summarizing'].includes(crawlState?.status)) {
+    await endCrawlWindow();
+    await setCrawlState({ status: 'error', stage: crawlState.status === 'summarizing' ? 'ai' : 'crawl', message: 'The last run was interrupted. Try again.' });
+  } else {
+    await refreshFeedRules();
+  }
+  await rollover();
+  await syncSiteRules();
+  for (const t of await chrome.tabs.query({ url: FEED_MATCHES })) guardTab(t.id, t.url);
+  await reattachRelay();
+}
+
+// reattachRelay — tabs open before a reload keep a dead copy of relay.js; give them a live one
+async function reattachRelay() {
+  const { relayAttached } = await chrome.storage.session.get('relayAttached');
+  if (relayAttached) return;
+  await chrome.storage.session.set({ relayAttached: true });
+  for (const t of await chrome.tabs.query({ url: FEED_MATCHES })) {
+    chrome.scripting.executeScript({ target: { tabId: t.id }, files: ['content/relay.js'] }).catch(() => {});
+  }
+}
+
+const ready = init().catch(e => console.error('init', e));
+ready.then(tick);
+
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  handle(msg, sender).then(r => reply(r ?? { ok: true }), e => reply({ error: e.message }));
+  return true;
+});
+
+chrome.alarms.onAlarm.addListener(a => {
+  if (a.name === 'tick') ready.then(tick);
+  if (a.name === 'reset') ready.then(rollover);
+  if (a.name === 'unblock-end') ready.then(checkUnblock);
+});
+
+chrome.tabs.onUpdated.addListener((tabId, info) => {
+  if (info.url) guardTab(tabId, info.url);
+});
+
+chrome.tabs.onRemoved.addListener(async tabId => {
+  const s = await session();
+  if (!s.viewerTabs.includes(tabId) && !s.loginTabs[tabId]) return;
+  const loginTabs = { ...s.loginTabs };
+  delete loginTabs[tabId];
+  await chrome.storage.session.set({ viewerTabs: s.viewerTabs.filter(id => id !== tabId), loginTabs });
+  await refreshFeedRules();
+});
+
+chrome.cookies.onChanged.addListener(({ removed, cookie }) => {
+  if (removed) return;
+  const platform = platformForCookie(cookie);
+  if (platform) ready.then(() => finishLogins(platform));
+});
+
+chrome.windows.onRemoved.addListener(id => {
+  if (crawl && id === crawl.windowId) crawl.windowClosed = true;
+});
+
+chrome.runtime.onStartup.addListener(() => ready);
+chrome.runtime.onInstalled.addListener(() => ready);

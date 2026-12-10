@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Socmed Snip &amp; Block</title>
+  <link rel="stylesheet" href="panel.css">
+</head>
+<body>
+  <header class="top">
+    <div class="title-row">
+      <img class="logo" src="../icons/48.png" width="26" height="26" alt="Socmed Snip &amp; Block">
+      <div class="head-actions">
+        <button id="run" class="run-btn"></button>
+        <button id="unblock" class="timer-btn">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 13.5V9.5M9.5 2.8h5M12 2.8V6M18.2 6.6l1.4-1.4"/></svg>
+          <span id="unblock-time"></span>
+        </button>
+        <button id="settings-btn" class="icon-btn" aria-label="Settings" title="Settings" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15.2a3.2 3.2 0 1 0 0-6.4 3.2 3.2 0 0 0 0 6.4z"/><path d="M19.4 13.5a7.6 7.6 0 0 0 0-3l2-1.6-2-3.4-2.4.9a7.7 7.7 0 0 0-2.6-1.5L14 2.4h-4l-.4 2.5a7.7 7.7 0 0 0-2.6 1.5l-2.4-.9-2 3.4 2 1.6a7.6 7.6 0 0 0 0 3l-2 1.6 2 3.4 2.4-.9a7.7 7.7 0 0 0 2.6 1.5l.4 2.5h4l.4-2.5a7.7 7.7 0 0 0 2.6-1.5l2.4.9 2-3.4z"/></svg>
+        </button>
+      </div>
+    </div>
+    <nav id="platform-tabs" class="ptabs" role="tablist">
+      <button role="tab" data-platform="x" aria-selected="true"><span class="label">X <span class="count"></span></span></button>
+      <button role="tab" data-platform="threads" aria-selected="false"><span class="label">Threads <span class="count"></span></span></button>
+    </nav>
+  </header>
+
+  <main>
+    <section id="view-feed" class="view">
+      <div id="status" class="status" hidden></div>
+      <div id="digest-meta" class="muted small"></div>
+      <div id="chips" class="chips"></div>
+      <div id="items"></div>
+      <p id="empty" class="empty muted" hidden></p>
+    </section>
+
+    <section id="view-settings" class="view settings" hidden>
+      <div class="card">
+        <div class="card-head">
+          <h2>Blocked Sites</h2>
+          <p class="desc">Daily time limits. They reset at 3:00 AM.</p>
+        </div>
+        <div class="list">
+          <div class="site">
+            <div class="site-main">
+              <div class="site-name">X &amp; Threads <span class="pill">Always blocked</span></div>
+              <div class="meta">Read your feeds here in the side panel.</div>
+            </div>
+          </div>
+          <div id="sites"></div>
+        </div>
+        <form id="add-site" class="stack">
+          <h3>Add a site</h3>
+          <label class="field"><span>Site</span>
+            <input id="site-domain" type="text" placeholder="youtube.com" spellcheck="false" required>
+          </label>
+          <div class="grid2">
+            <label class="field"><span>Hours</span><select id="site-h"></select></label>
+            <label class="field"><span>Minutes</span><select id="site-m"></select></label>
+          </div>
+          <label class="field"><span>Exceptions <em>optional</em></span>
+            <input id="site-exceptions" type="text" placeholder="music.youtube.com" spellcheck="false">
+          </label>
+          <div class="btn-row">
+            <button class="btn primary" type="submit">Add site</button>
+            <span id="site-note" class="note"></span>
+          </div>
+        </form>
+        <p class="hint">Lowering a limit or adding a site works right away. Raising a limit or removing a site takes effect at the next 3:00 AM reset.</p>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Connect Accounts</h2>
+          <p class="desc">The crawler reads your feeds with the sign-ins saved in this browser.</p>
+        </div>
+        <div class="list">
+          <div class="line"><span class="line-label">X</span><span id="signin-x"></span><button id="login-x" class="btn sm"></button></div>
+          <div class="line"><span class="line-label">Threads</span><span id="signin-threads"></span><button id="login-threads" class="btn sm"></button></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Gemini API</h2>
+          <p class="desc">Free key from <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>. Stored only in this browser.</p>
+        </div>
+        <div class="stack">
+          <label class="field"><span>API key</span>
+            <div class="input-row">
+              <input id="api-key" type="password" placeholder="Paste your API key" autocomplete="off" spellcheck="false">
+              <button id="toggle-key" type="button" class="btn">Show</button>
+            </div>
+          </label>
+          <label class="field"><span>Model</span>
+            <select id="model"><option value="auto">Auto (switches if one is busy or at its limit)</option></select>
+          </label>
+          <p id="model-note" class="note"></p>
+          <label class="field"><span>Posts to read per site</span>
+            <input id="per-platform" type="number" min="30" max="200" step="10">
+          </label>
+          <div class="btn-row">
+            <button id="save-ai" class="btn primary">Save</button>
+            <span id="save-ai-note" class="note"></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Device Lock</h2>
+          <p class="desc">Keeps X, Threads and your blocked sites blocked on this Mac, even when the extension is turned off.</p>
+        </div>
+        <div class="list">
+          <div class="line"><span class="line-label">Status</span><span id="helper"></span><button id="helper-check" class="btn sm">Check again</button></div>
+        </div>
+        <div id="lock-tools"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Cache</h2>
+          <p class="desc">Saved posts and the organized list from your last run.</p>
+        </div>
+        <div class="list">
+          <div class="line"><span id="cache-size" class="line-label grow"></span><button id="clear-cache" class="btn sm danger">Clear cache</button></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Last Run Log</h2>
+          <p class="desc">Check here if run has a problem</p>
+        </div>
+        <pre id="run-log" class="runlog"></pre>
+        <div class="btn-row"><button id="copy-run-log" class="btn sm">Copy</button></div>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="panel.js"></script>
+</body>
+</html>

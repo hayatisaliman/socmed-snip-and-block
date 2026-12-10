@@ -1,0 +1,276 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { dayKey, nextReset, fmtDuration } from '../extension/lib/time.js';
+import { normalizeDomain, siteForHost, isViewerAllowed, isFeedHost } from '../extension/lib/sites.js';
+import { parseX, parseThreads } from '../extension/lib/parse.js';
+import { toDigestItems, compactPosts, buildRequest, thinkingConfig, rankByEngagement } from '../extension/lib/gemini.js';
+
+const at = (y, mo, d, h, mi = 0) => new Date(y, mo - 1, d, h, mi).getTime();
+
+test('day resets at 3am, not midnight', () => {
+  assert.equal(dayKey(at(2026, 12, 10, 2, 59)), '2026-12-09');
+  assert.equal(dayKey(at(2026, 12, 10, 3, 0)), '2026-12-10');
+  assert.equal(dayKey(at(2026, 1, 1, 1)), '2025-12-31');
+  assert.equal(nextReset(at(2026, 12, 10, 2, 0)), at(2026, 12, 10, 3));
+  assert.equal(nextReset(at(2026, 12, 10, 3, 0)), at(2026, 12, 11, 3));
+  assert.equal(nextReset(at(2026, 12, 10, 23, 0)), at(2026, 12, 11, 3));
+});
+
+test('fmtDuration', () => {
+  assert.equal(fmtDuration(90 * 60), '1h 30m');
+  assert.equal(fmtDuration(3600), '1h');
+  assert.equal(fmtDuration(59), '1m');
+  assert.equal(fmtDuration(0), '0m');
+});
+
+test('domains and site matching', () => {
+  assert.equal(normalizeDomain('https://www.YouTube.com/watch?v=1'), 'youtube.com');
+  assert.equal(normalizeDomain('music.youtube.com'), 'music.youtube.com');
+  assert.equal(normalizeDomain('not a domain'), null);
+  const sites = [{ id: 'yt', domain: 'youtube.com', exceptions: ['music.youtube.com'], limitMinutes: 90 }];
+  assert.equal(siteForHost('www.youtube.com', sites)?.id, 'yt');
+  assert.equal(siteForHost('m.youtube.com', sites)?.id, 'yt');
+  assert.equal(siteForHost('music.youtube.com', sites), null);
+  assert.equal(siteForHost('notyoutube.com', sites), null);
+  assert.ok(isFeedHost('www.threads.com'));
+  assert.ok(!isFeedHost('example.com'));
+});
+
+test('viewer tabs only allow single posts and sign-in pages', () => {
+  assert.ok(isViewerAllowed('https://x.com/someone/status/123456'));
+  assert.ok(isViewerAllowed('https://x.com/i/flow/login'));
+  assert.ok(isViewerAllowed('https://www.threads.com/@someone/post/AbC_12-x'));
+  assert.ok(isViewerAllowed('https://www.threads.com/login?next=/'));
+  assert.ok(!isViewerAllowed('https://x.com/home'));
+  assert.ok(!isViewerAllowed('https://x.com/explore'));
+  assert.ok(!isViewerAllowed('https://www.threads.com/'));
+  assert.ok(!isViewerAllowed('https://www.threads.com/@someone'));
+});
+
+const xUser = (handle, name) => ({ result: { __typename: 'User', is_blue_verified: handle === 'alice', avatar: { image_url: `https://pbs.example/${handle}_normal.jpg` }, core: { screen_name: handle, name } } });
+const tweet = (id, handle, text, extra = {}) => ({
+  __typename: 'Tweet',
+  rest_id: id,
+  core: { user_results: xUser(handle, handle.toUpperCase()) },
+  views: { count: '1500' },
+  legacy: {
+    full_text: text,
+    created_at: 'Wed Dec 09 10:00:00 +0000 2026',
+    favorite_count: 10, retweet_count: 2, reply_count: 1, quote_count: 0,
+    entities: { urls: [{ url: 'https://t.co/abc', expanded_url: 'https://example.com/story' }] },
+    ...extra,
+  },
+});
+
+test('parseX reads HomeTimeline entries, skips ads, unwraps reposts', () => {
+  const body = JSON.stringify({
+    data: { home: { home_timeline_urt: { instructions: [{
+      type: 'TimelineAddEntries',
+      entries: [
+        { entryId: 'tweet-1', content: { itemContent: { tweet_results: { result: tweet('1', 'alice', 'News &amp; more https://t.co/abc') } } } },
+        { entryId: 'promoted-tweet-2', content: { itemContent: { promotedMetadata: {}, tweet_results: { result: tweet('2', 'brand', 'Buy now') } } } },
+        { entryId: 'tweet-3', content: { itemContent: { tweet_results: { result: {
+          __typename: 'TweetWithVisibilityResults',
+          tweet: tweet('3', 'bob', 'RT @carol: original', { retweeted_status_result: { result: tweet('4', 'carol', 'original') } }),
+        } } } } },
+        { entryId: 'home-conversation-5', content: { items: [
+          { item: { itemContent: { tweet_results: { result: tweet('5', 'dave', 'thread part', { }) } } } },
+        ] } },
+      ],
+    }] } } },
+  });
+  const posts = parseX(body);
+  assert.deepEqual(posts.map(p => p.id), ['x:1', 'x:4', 'x:5']);
+  assert.equal(posts[0].text, 'News & more https://example.com/story');
+  assert.equal(posts[0].author.handle, 'alice');
+  assert.equal(posts[0].metrics.views, 1500);
+  assert.equal(posts[0].url, 'https://x.com/alice/status/1');
+  assert.equal(posts[0].author.avatar, 'https://pbs.example/alice_bigger.jpg');
+  assert.equal(posts[0].author.verified, true);
+  assert.equal(posts[2].author.verified, false);
+  assert.equal(posts[1].repostedBy, 'bob');
+  assert.equal(posts[1].author.handle, 'carol');
+});
+
+const thread = (code, username, text, extra = {}) => ({
+  pk: '9' + code, id: `9${code}_1`, code, taken_at: 1765274400,
+  user: { username, full_name: username + ' N', profile_pic_url: `https://cdn.example/${username}.jpg`, is_verified: username === 'erin' },
+  caption: { text },
+  like_count: 40,
+  text_post_app_info: { direct_reply_count: 3, repost_count: 2, quote_count: 1 },
+  image_versions2: { candidates: [{ url: 'https://cdn.example/img.jpg' }] },
+  ...extra,
+});
+
+test('parseThreads reads GraphQL and embedded JSON, skips ads and quoted duplicates', () => {
+  const gql = 'for (;;);' + JSON.stringify({ data: { feedData: { edges: [
+    { node: { thread_items: [{ post: thread('AAA', 'erin', 'hello threads') }] } },
+    { node: { thread_items: [{ post: thread('BBB', 'ad', 'sponsored', { ad_id: '1' }) }] } },
+    { node: { thread_items: [{ post: thread('CCC', 'fay', 'my take', {
+      text_post_app_info: { direct_reply_count: 0, share_info: { quoted_post: thread('DDD', 'gus', 'quoted text') } },
+    }) }] } },
+  ] } } });
+  const posts = parseThreads(gql);
+  assert.deepEqual(posts.map(p => p.id), ['threads:AAA', 'threads:CCC']);
+  assert.equal(posts[0].url, 'https://www.threads.com/@erin/post/AAA');
+  assert.equal(posts[0].metrics.replies, 3);
+  assert.deepEqual(posts[0].media[0], { url: 'https://cdn.example/img.jpg', video: false, src: null });
+  assert.equal(posts[0].author.avatar, 'https://cdn.example/erin.jpg');
+  assert.equal(posts[0].author.verified, true);
+  assert.equal(posts[1].quoted.text, 'quoted text');
+
+  const multi = JSON.stringify({ a: { post: thread('EEE', 'hal', 'one') } }) + '\n' + JSON.stringify({ b: { post: thread('FFF', 'ivy', 'two') } });
+  assert.equal(parseThreads(multi).length, 2);
+});
+
+test('videos: X mp4 variants and Instagram-sourced Threads media', () => {
+  const vid = tweet('9', 'eve', 'clip', {
+    extended_entities: { media: [{ type: 'video', url: 'https://t.co/v', media_url_https: 'https://pbs.example/thumb.jpg', video_info: { variants: [
+      { content_type: 'application/x-mpegURL', url: 'https://video.example/pl.m3u8' },
+      { content_type: 'video/mp4', bitrate: 832000, url: 'https://video.example/low.mp4' },
+      { content_type: 'video/mp4', bitrate: 2176000, url: 'https://video.example/mid.mp4' },
+      { content_type: 'video/mp4', bitrate: 10368000, url: 'https://video.example/high.mp4' },
+    ] } }] },
+  });
+  const [x] = parseX(JSON.stringify({ e: { tweet_results: { result: vid } } }));
+  assert.deepEqual(x.media, [{ url: 'https://pbs.example/thumb.jpg', video: true, src: 'https://video.example/mid.mp4', gif: false }]);
+
+  const igPost = thread('IGV', 'jeremy', 'Bro has no survival instinct.', {
+    image_versions2: { candidates: [] },
+    text_post_app_info: { direct_reply_count: 239, linked_inline_media: {
+      image_versions2: { candidates: [{ url: 'https://cdn.example/ig-thumb.jpg' }] },
+      video_versions: [{ url: 'https://cdn.example/ig.mp4' }],
+    } },
+  });
+  const [t] = parseThreads(JSON.stringify({ post: igPost }));
+  assert.deepEqual(t.media, [{ url: 'https://cdn.example/ig-thumb.jpg', video: true, src: 'https://cdn.example/ig.mp4' }]);
+  assert.equal(t.author.avatar, 'https://cdn.example/jeremy.jpg');
+});
+
+test('every post is organized exactly once, invalid and duplicate ids dropped', () => {
+  const posts = ['a', 'b', 'c', 'd'].map((n, i) => ({
+    id: `x:${i}`, platform: 'x', url: '', author: { handle: n, name: '' }, text: n.repeat(3), media: [],
+    createdAt: Date.now(), metrics: { likes: 1, reposts: 0, replies: 0, quotes: 0, views: 0 }, quoted: null,
+  }));
+  const groups = [
+    { category: 'Tech', score: 50, lead: 'p2', similar: ['p1', 'p99'] },
+    { category: 'ai', score: 90, lead: 'p3', similar: ['p2'] },
+    { category: 'Gossip', score: 99, lead: 'p2', similar: [] },
+  ];
+  const items = toDigestItems(groups, posts);
+  assert.deepEqual(items.map(i => i.category), ['AI', 'Tech', 'Other']);
+  assert.equal(items[2].post.author.handle, 'd');
+  assert.equal(items[2].unsorted, true);
+  assert.equal(items[1].post.author.handle, 'b');
+  assert.deepEqual(items[1].similar.map(p => p.author.handle), ['a']);
+  const all = items.flatMap(i => [i.post, ...i.similar]).map(p => p.id).sort();
+  assert.deepEqual(all, posts.map(p => p.id).sort());
+
+  assert.equal(compactPosts(posts)[0].id, 'p1');
+  const req = buildRequest(posts, 'gemini-2.5-flash');
+  const text = req.systemInstruction.parts[0].text;
+  assert.match(text, /Never drop a post/);
+  assert.match(text, /Opinion: .*Malay/);
+  assert.doesNotMatch(text, /best|EXACTLY|{MAX}/);
+  assert.equal(req.generationConfig.responseMimeType, 'application/json');
+  assert.deepEqual(req.generationConfig.thinkingConfig, { thinkingBudget: 0 });
+  assert.deepEqual(Object.keys(req.generationConfig.responseSchema.properties.groups.items.properties), ['category', 'score', 'lead', 'similar']);
+  assert.deepEqual(thinkingConfig('gemini-3-flash-preview'), { thinkingLevel: 'minimal' });
+  assert.equal(thinkingConfig('gemini-2.0-flash'), null);
+});
+
+test('unsorted posts keep engagement order per site', () => {
+  const mk = (i, platform, likes) => ({
+    id: `${platform}:${i}`, platform, url: '', author: { handle: `u${i}` }, text: `post ${i}`, media: [],
+    createdAt: Date.now(), metrics: { likes, reposts: 0, replies: 0, quotes: 0, views: 0 }, quoted: null,
+  });
+  const posts = Array.from({ length: 212 }, (_, i) => mk(i, i % 2 ? 'x' : 'threads', i % 2 ? i * 100 : i));
+  const groups = Array.from({ length: 34 }, (_, i) => ({ category: 'Tech', score: 90 - i, lead: `p${i + 1}`, similar: [`p${i + 101}`] }));
+  const items = toDigestItems(groups, posts);
+  assert.equal(items.reduce((n, i) => n + 1 + i.similar.length, 0), 212);
+  assert.equal(items.filter(i => i.unsorted).length, 212 - 68);
+  const ranked = rankByEngagement([mk(1, 'x', 5000), mk(2, 'x', 10), mk(3, 'threads', 40), mk(4, 'threads', 2)]);
+  assert.deepEqual(ranked.slice(0, 2).map(p => p.id).sort(), ['threads:3', 'x:1']);
+});
+
+test('15-minute window: home feeds stay blocked, other pages allowed', async () => {
+  const { isFeedHome } = await import('../extension/lib/sites.js');
+  for (const u of ['https://x.com/home', 'https://x.com/', 'https://twitter.com/home?x=1', 'https://www.threads.com/', 'https://threads.net/?a=b', 'https://www.threads.com/following']) assert.ok(isFeedHome(u), u);
+  for (const u of ['https://x.com/notifications', 'https://www.threads.com/activity', 'https://x.com/someone/status/1', 'https://x.com/homer', 'https://www.threads.com/@a/post/B']) assert.ok(!isFeedHome(u), u);
+});
+
+test('15-minute window: running, paused, used up, then 6 hours later', async () => {
+  const { unblockState, unblockOpen, UNBLOCK_MS, UNBLOCK_GAP_MS } = await import('../extension/lib/store.js');
+  const t = 1_000_000_000;
+  assert.equal(unblockState({}, t).status, 'ready');
+  const running = unblockState({ usedMs: 0, runningSince: t - 60000 }, t);
+  assert.deepEqual([running.status, running.leftMs], ['running', UNBLOCK_MS - 60000]);
+  const paused = unblockState({ usedMs: 5 * 60000, runningSince: null }, t);
+  assert.deepEqual([paused.status, paused.leftMs, unblockOpen(paused)], ['paused', 10 * 60000, true]);
+  assert.equal(unblockState({ usedMs: 10 * 60000, runningSince: t - 5 * 60000 }, t).status, 'expired');
+  const gap = { usedMs: UNBLOCK_MS, runningSince: null, cooldownUntil: t + UNBLOCK_GAP_MS };
+  assert.equal(unblockState(gap, t + 1000).status, 'cooldown');
+  assert.ok(!unblockOpen(unblockState(gap, t + 1000)));
+  const later = unblockState(gap, t + UNBLOCK_GAP_MS + 1);
+  assert.deepEqual([later.status, later.leftMs, later.fresh], ['ready', UNBLOCK_MS, true]);
+});
+
+test('curate moves to another model when one is busy', async () => {
+  const { curate } = await import('../extension/lib/gemini.js');
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    calls.push(String(url).replace(/^.*\/v1beta\//, ''));
+    const json = (status, body) => ({ ok: status < 400, status, statusText: '', json: async () => body });
+    if (/models\?/.test(url)) return json(200, { models: ['gemini-9-flash', 'gemini-9-flash-lite', 'gemini-8-flash', 'gemini-9-flash-image'].map(n => ({ name: `models/${n}`, supportedGenerationMethods: ['generateContent'] })) });
+    if (/gemini-9-flash:/.test(url)) return json(503, { error: { message: 'overloaded' } });
+    const groups = [{ category: 'Opinion', score: 9, lead: 'p1', similar: [] }];
+    return json(200, { candidates: [{ content: { parts: [{ text: JSON.stringify({ groups }) }] } }] });
+  };
+  try {
+    const posts = [{ id: 'a', platform: 'x', text: 'hi', metrics: {}, author: {}, media: [] }];
+    const retries = [];
+    const r = await curate(posts, { apiKey: 'k', model: 'gemini-9-flash' }, { onRetry: m => retries.push(m) });
+    assert.equal(r.model, 'gemini-8-flash');
+    assert.equal(r.items.length, 1);
+    assert.equal(retries.length, 1);
+    assert.deepEqual(calls, ['models/gemini-9-flash:generateContent', 'models?pageSize=200', 'models/gemini-8-flash:generateContent']);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('a display name or Auto picks a real model id, and a 400 model error switches', async () => {
+  const { curate } = await import('../extension/lib/gemini.js');
+  const calls = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async url => {
+    calls.push(String(url).replace(/^.*\/v1beta\//, ''));
+    const json = (status, body) => ({ ok: status < 400, status, statusText: '', json: async () => body });
+    if (/models\?/.test(url)) return json(200, { models: ['gemini-9-flash', 'gemini-9-flash-lite'].map(n => ({ name: `models/${n}`, displayName: n, supportedGenerationMethods: ['generateContent'] })) });
+    if (/gemini-9-flash:/.test(url)) return json(400, { error: { message: '* GenerateContentRequest.model: unexpected model name format' } });
+    return json(200, { candidates: [{ content: { parts: [{ text: JSON.stringify({ groups: [{ category: 'Tech', score: 5, lead: 'p1', similar: [] }] }) }] } }] });
+  };
+  try {
+    const posts = [{ id: 'a', platform: 'x', text: 'hi', metrics: {}, author: {}, media: [] }];
+    const r = await curate(posts, { apiKey: 'k', model: 'Gemini Decision 1' });
+    assert.equal(r.model, 'gemini-9-flash-lite');
+    assert.deepEqual(calls, ['models?pageSize=200', 'models/gemini-9-flash:generateContent', 'models/gemini-9-flash-lite:generateContent']);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('uninstall quiz: whole answers, × or ÷ in every question, math order respected', async () => {
+  const { makeQuestion, solve } = await import('../extension/lib/quiz.js');
+  assert.equal(solve(13, '+', 10, '×', 2), 33);
+  assert.equal(solve(20, '÷', 4, '−', 3), 2);
+  assert.ok(Number.isNaN(solve(7, '÷', 2, '+', 1)));
+  for (let i = 0; i < 2000; i++) {
+    const q = makeQuestion();
+    assert.match(q.text, /[×÷]/);
+    const js = Function(`return ${q.text.replace(/−/g, '-').replace(/×/g, '*').replace(/÷/g, '/')}`)();
+    assert.equal(js, q.answer, q.text);
+    assert.ok(Number.isInteger(q.answer) && q.answer >= 0 && q.answer <= 300, q.text);
+  }
+});

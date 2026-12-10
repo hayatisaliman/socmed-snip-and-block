@@ -1,0 +1,205 @@
+const API = 'https://generativelanguage.googleapis.com/v1beta';
+
+export const CATEGORIES = ['Opinion', 'Tech', 'AI', 'Politics', 'Business', 'Finance', 'World', 'Science', 'Sports', 'Entertainment', 'Culture', 'Life', 'Humor', 'Other'];
+
+const SYSTEM = `You organize every post from a person's X and Threads feed. Input is JSON posts. Never drop a post.
+1. Put posts about the same story, news, event, release or topic into one group, even when different people wrote them differently. Most posts will be alone in their group.
+2. lead: the clearest, most informative post of the group. similar: ids of the other posts in the group.
+3. category: one of ${CATEGORIES.join(', ')}.
+Opinion: a person sharing their own view, take or experience (in Malay or English), not news or announcements.
+4. score 1-100: how interesting the group is. For Opinion, posts in Malay (Bahasa Melayu, including casual Malaysian slang) and posts with many likes and replies score higher.
+Every input id must appear exactly once, as a lead or in similar. No other text.`;
+
+const SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    groups: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          category: { type: 'STRING' },
+          score: { type: 'INTEGER' },
+          lead: { type: 'STRING' },
+          similar: { type: 'ARRAY', items: { type: 'STRING' } },
+        },
+        required: ['category', 'score', 'lead', 'similar'],
+      },
+    },
+  },
+  required: ['groups'],
+};
+
+const clip = (s, n) => (s && s.length > n ? s.slice(0, n) + '…' : s || '');
+
+export function compactPosts(posts, now = Date.now()) {
+  return posts.map((p, i) => {
+    const o = { id: `p${i + 1}`, src: p.platform === 'x' ? 'X' : 'T', h: p.createdAt ? Math.round((now - p.createdAt) / 36e5) : null };
+    o.text = clip(p.text, 300);
+    if (p.quoted) o.q = clip(p.quoted.text, 120);
+    o.eng = [p.metrics.likes, p.metrics.reposts, p.metrics.replies, p.metrics.views].join('/');
+    return o;
+  });
+}
+
+export function thinkingConfig(model) {
+  if (/^gemini-2\.5-flash/.test(model)) return { thinkingBudget: 0 };
+  if (/^gemini-[3-9]/.test(model)) return { thinkingLevel: 'minimal' };
+  return null;
+}
+
+export function buildRequest(posts, model = '') {
+  const generationConfig = { responseMimeType: 'application/json', responseSchema: SCHEMA, temperature: 0.2 };
+  const thinking = thinkingConfig(model);
+  if (thinking) generationConfig.thinkingConfig = thinking;
+  return {
+    systemInstruction: { parts: [{ text: SYSTEM + '\nPost fields: src X or T(hreads), h hours old, q quoted text, eng likes/reposts/replies/views.' }] },
+    contents: [{ role: 'user', parts: [{ text: JSON.stringify(compactPosts(posts)) }] }],
+    generationConfig,
+  };
+}
+
+// toDigestItems — every post ends up exactly once, as a group lead or under similar
+export function toDigestItems(groups, posts) {
+  const byId = new Map(posts.map((p, i) => [`p${i + 1}`, p]));
+  const used = new Set();
+  const items = [];
+  for (const g of groups || []) {
+    const ids = [g.lead, ...(g.similar || [])].filter(id => byId.has(id) && !used.has(id));
+    if (!ids.length) continue;
+    ids.forEach(id => used.add(id));
+    const category = CATEGORIES.find(c => c.toLowerCase() === String(g.category || '').trim().toLowerCase()) || 'Other';
+    items.push({ category, score: Number(g.score) || 0, post: byId.get(ids[0]), similar: ids.slice(1).map(id => byId.get(id)) });
+  }
+  for (const post of rankByEngagement(posts.filter((_, i) => !used.has(`p${i + 1}`)))) {
+    items.push({ category: 'Other', score: 0, post, similar: [], unsorted: true });
+  }
+  return items.sort((a, b) => b.score - a.score);
+}
+
+// rankByEngagement — percentile within each platform, so X's bigger numbers don't crowd out Threads
+export function rankByEngagement(posts) {
+  const raw = p => p.metrics.likes + 3 * p.metrics.reposts + 2 * p.metrics.replies + p.metrics.views / 200;
+  const pct = new Map();
+  for (const platform of ['x', 'threads']) {
+    const list = posts.filter(p => p.platform === platform).sort((a, b) => raw(a) - raw(b));
+    list.forEach((p, i) => pct.set(p, list.length > 1 ? i / (list.length - 1) : 1));
+  }
+  return [...posts].sort((a, b) => pct.get(b) - pct.get(a));
+}
+
+class GeminiError extends Error {}
+
+function friendlyError(status, message) {
+  if (status === 400 && /api key/i.test(message)) return 'Your Gemini API key isn\'t valid. Check it in Settings.';
+  if (status === 403) return 'Gemini refused this API key. Check it in Settings.';
+  if (status === 429) return 'Gemini free-tier limit reached. Wait a minute, then press Retry. Retrying doesn\'t use up a run.';
+  if (status >= 500) return 'Gemini is busy right now. Press Retry in a moment.';
+  return `Gemini error ${status}: ${message}`;
+}
+
+const TIMEOUT_MS = 90000;
+
+async function call(path, apiKey, init = {}) {
+  const timeout = AbortSignal.timeout(init.timeout || TIMEOUT_MS);
+  const signal = init.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+  let res;
+  try {
+    res = await fetch(`${API}/${path}`, {
+      ...init,
+      signal,
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey, ...(init.headers || {}) },
+    });
+  } catch (e) {
+    if (init.signal?.aborted) throw e;
+    const err = new GeminiError(timeout.aborted ? 'Gemini took too long to answer. Press Retry.' : 'Couldn\'t reach Gemini. Check your connection and press Retry.');
+    err.status = timeout.aborted ? 504 : 0;
+    throw err;
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new GeminiError(friendlyError(res.status, data.error?.message || res.statusText));
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
+export const isModelId = m => typeof m === 'string' && /^gemini-[a-z0-9.-]+$/.test(m);
+
+// listModels — text models this key can call, as { id, label }
+export async function listModels(apiKey) {
+  const data = await call('models?pageSize=200', apiKey, { timeout: 20000 });
+  return (data.models || [])
+    .filter(m => (m.supportedGenerationMethods || []).includes('generateContent'))
+    .map(m => ({ id: m.name.replace(/^models\//, ''), label: m.displayName || m.name }))
+    .filter(isTextModel);
+}
+
+// isTextModel — Gemini text models; no image, audio, live, embedding or other special models
+export const isTextModel = m => isModelId(m.id) && !/latest/.test(m.id)
+  && !/image|banana|tts|audio|speech|live|robotic|computer|embed|vision|veo|imagen|lyria/i.test(`${m.id} ${m.label}`);
+
+// modelCandidates — newest stable Flash first, then other Flash, then Flash-Lite
+export async function modelCandidates(apiKey) {
+  const version = n => Number((n.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0);
+  const names = (await listModels(apiKey)).map(m => m.id)
+    .filter(n => /^gemini-[\d.]+-flash/.test(n) && !/thinking|exp|\d{2}-\d{2}/.test(n));
+  names.sort((a, b) => (/lite/.test(a) - /lite/.test(b)) || (/preview/.test(a) - /preview/.test(b)) || (version(b) - version(a)));
+  if (!names.length) throw new GeminiError('No usable Gemini Flash model found for this API key.');
+  return names;
+}
+
+export async function pickModel(apiKey) {
+  return (await modelCandidates(apiKey))[0];
+}
+
+async function generate(posts, apiKey, model, signal) {
+  const path = `models/${model}:generateContent`;
+  const req = buildRequest(posts, model);
+  const thinking = req.generationConfig.thinkingConfig;
+  const fallbacks = thinking?.thinkingLevel === 'minimal' ? [{ thinkingLevel: 'low' }, null] : thinking ? [null] : [];
+  for (let i = 0; ; i++) {
+    try {
+      return { data: await call(path, apiKey, { method: 'POST', body: JSON.stringify(req), signal }), retried: i > 0 };
+    } catch (e) {
+      if (e.status !== 400 || i >= fallbacks.length || /api key|model name|model\b.*not found/i.test(e.message)) throw e;
+      if (fallbacks[i]) req.generationConfig.thinkingConfig = fallbacks[i];
+      else delete req.generationConfig.thinkingConfig;
+    }
+  }
+}
+
+const switchable = e => e.status === 404 || e.status === 429 || e.status === 0 || e.status >= 500 || (e.status === 400 && /model/i.test(e.message));
+
+export async function curate(posts, { apiKey, model }, { signal, onRetry, prefer } = {}) {
+  let candidates = null;
+  let usedModel = isModelId(model) ? model : isModelId(prefer) ? prefer : null;
+  if (!usedModel) {
+    candidates = await modelCandidates(apiKey);
+    usedModel = candidates[0];
+  }
+  let result;
+  const tried = new Set();
+  for (let attempt = 0; !result; attempt++) {
+    tried.add(usedModel);
+    try {
+      result = await generate(posts, apiKey, usedModel, signal);
+    } catch (e) {
+      if (signal?.aborted || attempt >= 4 || !switchable(e)) throw e;
+      candidates ||= await modelCandidates(apiKey).catch(() => []);
+      const next = candidates.find(n => !tried.has(n));
+      if (!next) throw e;
+      onRetry?.(`${usedModel}: ${e.message} Trying ${next}.`);
+      usedModel = next;
+    }
+  }
+  const { data, retried } = result;
+  const cand = data.candidates?.[0];
+  const text = (cand?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
+  if (!text) throw new GeminiError(`Gemini returned no answer (${cand?.finishReason || data.promptFeedback?.blockReason || 'unknown'}). Press Retry.`);
+  let parsed;
+  try { parsed = JSON.parse(text); } catch { throw new GeminiError('Gemini\'s answer was cut off or malformed. Press Retry.'); }
+  const items = toDigestItems(parsed.groups, posts);
+  return { items, model: usedModel, retried, unsorted: items.filter(i => i.unsorted).length };
+}
