@@ -33,10 +33,10 @@ It's a free extension for **Brave** or **Google Chrome** on a **Mac**.
 
 - A Mac
 - Brave or Google Chrome
-- Your X and/or Threads account
-- A free Gemini API key from Google (step 3 shows how)
+- Your X and/or Threads account (Only stores in your browser)
+- A free Gemini API key from Google (Step 3 shows how)
 
-## Install it, step by step
+## Install - Step by step
 
 ### Step 1: Download
 
@@ -111,17 +111,9 @@ Removing Device Lock doesn't remove the extension; it keeps blocking inside the 
 | **Run** | Reads and sorts your feeds. Max 2x a day. After both are used it shows **Last Run** in grey. |
 | **Timer** | Starts, pauses or resumes your 15 minutes on X and Threads that are outside the processed posts (eg. Notification, Saved, Message, Your custom feed, etc). It's grey while you wait for the next 6-hour window. |
 
-
 ## Updating
 
-The extension checks GitHub once a day. When there's a new version, the side panel shows **Update available** at the top.
-
-1. Click **Update now**. This copies the update command.
-2. Open the **Terminal** app (press ⌘ + Space, type `Terminal`, press Enter).
-3. Paste the command (⌘ + V) and press Enter.
-4. When it says **Done**, the extension restarts by itself. Click its icon to open the side panel again.
-
-The update replaces the files in your Socmed Snip & Block folder and keeps your settings, posts and blocked sites. If Terminal says it couldn't find the folder, type `cd ` (with a space after it), drag the Socmed Snip & Block folder into the Terminal window, press Enter, and paste the command again.
+The extension checks update once a day. When there's a new version, the side panel shows **Update available** at the top.
 
 ## If something goes wrong
 
@@ -133,9 +125,8 @@ The update replaces the files in your Socmed Snip & Block folder and keeps your 
 
 ## Privacy
 
-- Your Gemini key and your posts are stored only in your own browser. Nothing is sent anywhere except to Google's Gemini to sort the posts.
+- Your Gemini key and your feed posts are stored only in your own browser. No sensitive data is sent anywhere. Gemini only sorts public posts.
 - On Gemini's free tier, Google may use what you send to improve its models.
-- Reading feeds automatically is against X's terms of service. Running it only a couple of times a day keeps the risk low, but not zero.
 
 ## For developers
 
