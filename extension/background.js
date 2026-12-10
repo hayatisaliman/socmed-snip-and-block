@@ -3,7 +3,7 @@ import { FEED_DOMAINS, hostOf, hostMatches, isFeedHost, isFeedHome, isViewerAllo
 import { MAX_RUNS, UNBLOCK_MS, UNBLOCK_GAP_MS, CACHE_KEYS, getSettings, saveSettings, getUsage, saveUsage, getUnblock, unblockState, unblockOpen } from './lib/store.js';
 import { applyFeedRules, applySiteRules, blockedUrl } from './lib/rules.js';
 import { parsePayload, mediaKeyPaths } from './lib/parse.js';
-import { curate, translatePosts } from './lib/gemini.js';
+import { curate, translatePosts, LIMIT_COOLDOWN_MS } from './lib/gemini.js';
 
 const NATIVE_HOST = 'com.socmedblocker.helper';
 const PLATFORMS = [
@@ -21,6 +21,8 @@ const STALL_MS = 20000;
 const PLATFORM_MAX_MS = 4 * 60000;
 const MIN_POSTS = 10;
 const TICK_CAP_S = 45;
+const RETRY_WAIT_MS = 60000;
+const MAX_AUTO_RETRIES = 5;
 
 let crawl = null;
 let busy = false;
@@ -54,7 +56,22 @@ async function refreshFeedRules() {
   await applyFeedRules({ crawlTab: s.crawlTab, viewerTabs: s.viewerTabs, loginTabs: activeLoginTabs(s), open: await windowOpen() });
 }
 
-const setCrawlState = state => chrome.storage.local.set({ crawlState: { ...state, updatedAt: Date.now() } });
+const setCrawlState = state => {
+  if (busy && (state.doneAt || (state.status === 'error' && !state.retryAt))) notifyRun(state);
+  return chrome.storage.local.set({ crawlState: { ...state, updatedAt: Date.now() } });
+};
+
+// notifyRun — system notification when a run finishes or fails
+async function notifyRun(state) {
+  const done = state.status !== 'error';
+  await chrome.notifications.clear('run').catch(() => {});
+  chrome.notifications.create('run', {
+    type: 'basic',
+    iconUrl: 'icons/128.png',
+    title: done ? 'Your feed is ready' : 'Run didn\'t finish',
+    message: done ? `${state.topics} topics from ${state.total} posts.` : state.message || 'Something went wrong.',
+  }).catch(() => {});
+}
 
 function withKeepAlive(fn) {
   const t = setInterval(() => chrome.runtime.getPlatformInfo(), 20000);
@@ -137,11 +154,18 @@ async function heartbeat() {
   let helperUninstall = false;
   try {
     const r = await chrome.runtime.sendNativeMessage(NATIVE_HOST, { block: block.join('\n'), allow: allow.join('\n') });
-    helperUninstall = Boolean(r?.uninstall);
+    helperUninstall = Boolean(r?.uninstall) && r?.v >= 2;
   } catch {
     helper = 'missing';
   }
   await chrome.storage.session.set({ helper, helperUninstall });
+}
+
+// uninstallCode — one-time code from the helper, valid for 1 hour
+async function uninstallCode() {
+  const r = await chrome.runtime.sendNativeMessage(NATIVE_HOST, { mint: '1' }).catch(() => null);
+  if (!r?.code) throw new Error('The Device Lock helper needs updating. Run the installer once more, then try again.');
+  return { code: r.code, expires: r.expires * 1000 };
 }
 
 async function tick() {
@@ -357,6 +381,7 @@ async function startCrawl() {
   if (!settings.apiKey) throw new Error('Add your Gemini API key in Settings first.');
   const usage = await rollover();
   if (usage.runs >= MAX_RUNS) throw new Error('No runs left today.');
+  chrome.alarms.clear('auto-retry');
   crawl = {
     posts: new Map(),
     counts: { x: 0, threads: 0 },
@@ -521,15 +546,19 @@ async function translateItems(items, settings, model, signal) {
   }
 }
 
-async function summarize() {
+const retryable = e => e?.status === 429 || e?.status === 0 || e?.status >= 500;
+
+async function summarize(autoTries = 0) {
   const { rawPosts } = await chrome.storage.local.get('rawPosts');
   if (!rawPosts?.posts?.length) throw new Error('No saved posts to summarize.');
   await setCrawlState({ status: 'summarizing', counts: rawPosts.counts });
   try {
     const settings = await getSettings();
     note(`Sending to Gemini, model ${settings.model}`);
-    const { goodModel, goneModels = [] } = await chrome.storage.local.get(['goodModel', 'goneModels']);
+    const { goodModel, goneModels = [], limitedModels = {} } = await chrome.storage.local.get(['goodModel', 'goneModels', 'limitedModels']);
     const gone = new Set(goneModels);
+    const limited = Object.fromEntries(Object.entries(limitedModels).filter(([, until]) => until > Date.now()));
+    const onLimited = m => { limited[m] = Date.now() + LIMIT_COOLDOWN_MS; };
     const abort = new AbortController();
     aiAbort = abort;
     const results = await Promise.all(['x', 'threads'].map(async platform => {
@@ -538,12 +567,12 @@ async function summarize() {
       const t0 = Date.now();
       const secs = () => ((Date.now() - t0) / 1000).toFixed(1);
       try {
-        const r = await curate(posts, settings, { signal: abort.signal, prefer: goodModel, avoid: goneModels, onGone: m => gone.add(m), onRetry: msg => note(`Gemini ${LABEL[platform]}: ${msg}`) });
+        const r = await curate(posts, settings, { signal: abort.signal, prefer: goodModel, avoid: goneModels, onGone: m => gone.add(m), limited, onLimited, onRetry: msg => note(`Gemini ${LABEL[platform]}: ${msg}`) });
         note(`Gemini ${LABEL[platform]}: ${posts.length} posts → ${r.items.length} groups (${r.unsorted} left unsorted) in ${secs()}s, model ${r.model}${r.retried ? ', changed thinking setting' : ''}`);
         return r;
       } catch (e) {
         if (!abort.signal.aborted) {
-          note(`Gemini ${LABEL[platform]}: failed after ${secs()}s: ${e.message}`);
+          note(`Gemini ${LABEL[platform]}: failed after ${secs()}s: ${e.detail || e.message}`);
           abort.abort();
         }
         throw e;
@@ -551,6 +580,7 @@ async function summarize() {
     })).finally(async () => {
       if (aiAbort === abort) aiAbort = null;
       if (gone.size > goneModels.length) await chrome.storage.local.set({ goneModels: [...gone] });
+      await chrome.storage.local.set({ limitedModels: limited });
     });
     const items = results.flatMap(r => r.items);
     const used = results.find(r => r.items.length)?.model;
@@ -559,18 +589,30 @@ async function summarize() {
     await chrome.storage.local.set({
       digest: { createdAt: Date.now(), crawledAt: rawPosts.crawledAt, counts: rawPosts.counts, total: rawPosts.posts.length, items },
     });
-    await setCrawlState({ status: 'idle', doneAt: Date.now() });
+    await setCrawlState({ status: 'idle', doneAt: Date.now(), topics: items.length, total: rawPosts.posts.length });
   } catch (e) {
-    await setCrawlState({ status: 'error', stage: 'ai', message: e.message });
+    const retryAt = retryable(e) && autoTries < MAX_AUTO_RETRIES ? Date.now() + RETRY_WAIT_MS : 0;
+    if (retryAt) chrome.alarms.create('auto-retry', { when: retryAt });
+    await setCrawlState({ status: 'error', stage: 'ai', message: e.message, retryAt, autoTries });
   }
 }
 
-async function retrySummary() {
+// retrySummary — manual Retry waits out the countdown; the auto-retry alarm counts its tries
+async function retrySummary(auto = false) {
   if (crawl || busy) throw new Error('Already running.');
+  const { crawlState } = await chrome.storage.local.get('crawlState');
+  if (!auto && crawlState?.retryAt > Date.now()) throw new Error('Retrying automatically when the countdown ends.');
+  chrome.alarms.clear('auto-retry');
+  const tries = auto ? (crawlState?.autoTries || 0) + 1 : 0;
   busy = true;
-  withKeepAlive(summarize)
+  withKeepAlive(() => summarize(tries))
     .catch(e => setCrawlState({ status: 'error', stage: 'ai', message: e.message }))
     .finally(() => { busy = false; });
+}
+
+async function autoRetry() {
+  const { crawlState } = await chrome.storage.local.get('crawlState');
+  if (crawlState?.status === 'error' && crawlState.stage === 'ai' && crawlState.retryAt) await retrySummary(true).catch(() => {});
 }
 
 async function handle(msg, sender) {
@@ -629,6 +671,7 @@ async function handle(msg, sender) {
       await heartbeat();
       return;
     case 'helper:check': return heartbeat();
+    case 'helper:code': return uninstallCode();
   }
 }
 
@@ -673,6 +716,7 @@ chrome.alarms.onAlarm.addListener(a => {
   if (a.name === 'tick') ready.then(tick);
   if (a.name === 'reset') ready.then(rollover);
   if (a.name === 'unblock-end') ready.then(checkUnblock);
+  if (a.name === 'auto-retry') ready.then(autoRetry);
 });
 
 chrome.tabs.onUpdated.addListener((tabId, info) => {
@@ -697,6 +741,15 @@ chrome.cookies.onChanged.addListener(({ removed, cookie }) => {
   if (removed) return;
   const platform = platformForCookie(cookie);
   if (platform) ready.then(() => finishLogins(platform));
+});
+
+chrome.notifications.onClicked.addListener(async id => {
+  if (id !== 'run') return;
+  chrome.notifications.clear(id);
+  const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null);
+  if (!win) return;
+  chrome.sidePanel.open({ windowId: win.id }).catch(() => {});
+  chrome.windows.update(win.id, { focused: true }).catch(() => {});
 });
 
 chrome.windows.onRemoved.addListener(id => {

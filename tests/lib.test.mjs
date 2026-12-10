@@ -342,3 +342,41 @@ test('needsTranslation: X by language code, Threads always asks Gemini', async (
   assert.ok(!needsTranslation({ platform: 'x', lang: 'in', text: 'hai' }));
   assert.ok(needsTranslation({ platform: 'threads', text: 'こんにちは' }));
 });
+
+test('Auto skips retired and rate-limited models and says the quota is used up', async () => {
+  const { curate, nextQuotaReset } = await import('../extension/lib/gemini.js');
+  const realFetch = globalThis.fetch;
+  const calls = [];
+  let quota = new Set();
+  globalThis.fetch = async url => {
+    calls.push(String(url).replace(/^.*\/v1beta\/(models\/)?/, '').replace(/:generateContent$/, ''));
+    const json = (status, body) => ({ ok: status < 400, status, statusText: '', json: async () => body });
+    if (/models\?/.test(url)) return json(200, { models: ['gemini-9-flash', 'gemini-8-flash', 'gemini-2.5-flash', 'gemini-9-flash-lite'].map(n => ({ name: `models/${n}`, supportedGenerationMethods: ['generateContent'] })) });
+    if (/gemini-2\.5-flash:/.test(url)) return json(404, { error: { message: 'no longer available to new users' } });
+    if ([...quota].some(m => url.includes(`/${m}:`))) return json(429, { error: { status: 'RESOURCE_EXHAUSTED', message: 'quota' } });
+    if (/gemini-9-flash-lite:/.test(url)) return json(503, { error: { message: 'high demand' } });
+    return json(200, { candidates: [{ content: { parts: [{ text: JSON.stringify({ groups: [{ category: 'Tech', score: 5, lead: 'p1', similar: [] }] }) }] } }] });
+  };
+  try {
+    const posts = [{ id: 'a', platform: 'x', text: 'hi', metrics: {}, author: {}, media: [] }];
+    const gone = [];
+    const limited = [];
+    quota = new Set(['gemini-9-flash', 'gemini-8-flash']);
+    await assert.rejects(curate(posts, { apiKey: 'k', model: 'auto' }, { onGone: m => gone.push(m), onLimited: m => limited.push(m) }), e => e.status === 429 && /quota is used up/.test(e.message));
+    assert.deepEqual(gone, ['gemini-2.5-flash']);
+    assert.deepEqual(limited, ['gemini-9-flash', 'gemini-8-flash']);
+    calls.length = 0;
+    quota = new Set();
+    const until = Date.now() + 60000;
+    const r = await curate(posts, { apiKey: 'k', model: 'auto' }, { avoid: ['gemini-2.5-flash'], limited: { 'gemini-9-flash': until }, prefer: 'gemini-9-flash' });
+    assert.equal(r.model, 'gemini-8-flash');
+    assert.deepEqual(calls, ['models?pageSize=200', 'gemini-8-flash']);
+    calls.length = 0;
+    await assert.rejects(curate(posts, { apiKey: 'k', model: 'auto' }, { avoid: ['gemini-2.5-flash'], limited: { 'gemini-9-flash': until, 'gemini-8-flash': until, 'gemini-9-flash-lite': until } }), /quota is used up/);
+    assert.deepEqual(calls, ['models?pageSize=200']);
+    const reset = nextQuotaReset(Date.UTC(2026, 11, 10, 9, 30));
+    assert.equal(reset, Date.UTC(2026, 11, 11, 8, 0));
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

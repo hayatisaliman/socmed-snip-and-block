@@ -54,15 +54,25 @@ async function renderFeed() {
   const state = local.crawlState || { status: 'idle' };
   const runsLeft = usage.day === dayKey() ? Math.max(0, MAX_RUNS - usage.runs) : MAX_RUNS;
   hasKey = Boolean(settings.apiKey);
-  renderRun(state, runsLeft);
-  renderStatus(state, Boolean(local.rawPosts?.posts?.length));
+  const hasRaw = Boolean(local.rawPosts?.posts?.length);
+  const retry = state.status === 'error' && state.stage === 'ai' && hasRaw;
+  renderRun(state, runsLeft, retry);
+  renderStatus(state, hasRaw);
+  renderRetry(retry ? state : null);
   if (digestKey(local.digest) !== digestKey(lastDigest) || !$('items').childElementCount) renderDigest(local.digest);
 }
 
 // renderRun — Run, Reading, Done (green, 5 min), Last Run
 let doneTimer = null;
-function renderRun(state, runsLeft) {
+function renderRun(state, runsLeft, retry) {
   const run = $('run');
+  run.dataset.mode = retry ? 'retry' : 'run';
+  if (retry) {
+    run.className = 'run-btn ready retry';
+    run.title = 'Organize the posts already read. Doesn\'t use up a run.';
+    clearTimeout(doneTimer);
+    return;
+  }
   const busy = state.status === 'crawling' || state.status === 'summarizing';
   const doneFor = state.doneAt ? DONE_MS - (Date.now() - state.doneAt) : 0;
   const reset = fmtClock(nextReset());
@@ -136,7 +146,7 @@ function renderStatus(state, hasRaw) {
     box.append(h('div', { class: 'body' },
       h('p', {}, state.message || 'Something went wrong.'),
       state.stage === 'ai' && hasRaw
-        ? h('div', { class: 'status-actions' }, h('button', { class: 'primary', onclick: () => call({ type: 'summarize:retry' }).catch(e => alert(e.message)) }, 'Retry'))
+        ? h('div', { class: 'status-actions' }, h('button', { id: 'status-retry', class: 'primary retry', onclick: retryNow }, 'Retry'))
         : null,
     ));
   } else {
@@ -217,7 +227,30 @@ function openPost(url) {
   call({ type: 'open:post', url, windowId: panelWindowId }).catch(e => alert(e.message));
 }
 
+// renderRetry — Retry on the status card and the top button, counting down to the automatic retry
+let retryTimer = null;
+function renderRetry(state) {
+  clearTimeout(retryTimer);
+  if (!state) return;
+  const left = (state.retryAt || 0) - Date.now();
+  const waiting = left > 0;
+  const stuck = state.retryAt && left < -15000;
+  const label = waiting ? `Retry in ${mmss(left + 999)}` : state.retryAt && !stuck ? 'Retrying…' : 'Retry';
+  for (const btn of [$('run'), $('status-retry')]) {
+    if (!btn) continue;
+    btn.textContent = label;
+    btn.disabled = Boolean(state.retryAt) && !stuck;
+  }
+  if (waiting) retryTimer = setTimeout(() => renderRetry(state), (left % 1000) + 20);
+  else if (state.retryAt && !stuck) retryTimer = setTimeout(() => renderRetry(state), 1000);
+}
+
+function retryNow() {
+  call({ type: 'summarize:retry' }).catch(e => alert(e.message)).finally(renderFeed);
+}
+
 $('run').onclick = async () => {
+  if ($('run').dataset.mode === 'retry') return retryNow();
   if ($('run').disabled) return;
   $('run').disabled = true;
   try {
@@ -509,11 +542,23 @@ function renderQuiz() {
 
 const UNINSTALL_CMD = 'bash "/Library/Application Support/SocmedBlocker/uninstall.sh"';
 
-function renderUninstall() {
+async function renderUninstall() {
+  const done = h('div', { class: 'btn-row' }, h('button', { class: 'btn sm', onclick: stopQuiz }, 'Done'));
+  $('lock-tools').replaceChildren(h('p', { class: 'hint' }, 'Getting your code…'));
+  let r;
+  try {
+    r = await call({ type: 'helper:code' });
+  } catch (e) {
+    if (quiz) $('lock-tools').replaceChildren(h('div', { class: 'stack' }, h('p', { class: 'hint' }, e.message), done));
+    return;
+  }
+  if (!quiz) return;
+  const cmd = `${UNINSTALL_CMD} ${r.code}`;
   $('lock-tools').replaceChildren(h('div', { class: 'stack' },
     h('p', { class: 'hint' }, 'Run this in Terminal. It asks for your Mac password, then removes the Device Lock. The extension itself keeps blocking in the browser.'),
-    h('div', { class: 'cmd' }, h('code', {}, UNINSTALL_CMD), copyButton(UNINSTALL_CMD)),
-    h('div', { class: 'btn-row' }, h('button', { class: 'btn sm', onclick: stopQuiz }, 'Done')),
+    h('div', { class: 'cmd' }, h('code', {}, cmd), copyButton(cmd)),
+    h('p', { class: 'hint' }, `This code works until ${fmtClock(r.expires)}. Getting a new code cancels this one.`),
+    done,
   ));
 }
 
@@ -572,3 +617,15 @@ chrome.cookies.onChanged.addListener(({ cookie }) => {
 });
 fillAiSettings();
 renderAll();
+
+// toTop — shows at the end of the page
+function syncToTop() {
+  const el = document.documentElement;
+  const atEnd = window.scrollY > window.innerHeight * 0.5 && window.scrollY + window.innerHeight >= el.scrollHeight - 80;
+  $('to-top').classList.toggle('show', atEnd);
+  $('to-top').tabIndex = atEnd ? 0 : -1;
+}
+$('to-top').onclick = () => window.scrollTo({ top: 0, behavior: 'smooth' });
+window.addEventListener('scroll', syncToTop, { passive: true });
+window.addEventListener('resize', syncToTop);
+new ResizeObserver(syncToTop).observe(document.body);

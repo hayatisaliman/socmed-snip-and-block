@@ -27,7 +27,7 @@ It's a free extension for **Brave** or **Google Chrome** on a **Mac**.
 - **Posts sorted by topic.** Opinion, Tech, Life, Sports and more, so you can skip straight to what you care about.
 - **15 minutes on the real sites, every 6 hours.** Need to check notifications or reply to someone? The timer opens X and Threads for 15 minutes, which you can pause and resume. The endless home feeds stay blocked even then.
 - **Block other sites too.** Give any site a daily time limit, for example 1 hour of YouTube.
-- **Hard to switch off on impulse.** The optional Device Lock keeps everything blocked even if the extension is turned off. Removing it means answering 100 math questions first.
+- **Hard to switch off on impulse.** The optional Device Lock keeps everything blocked even if the extension is turned off. Removing it means answering 100 math questions for a one-time code, or waiting 24 hours.
 
 ## What you need
 
@@ -72,6 +72,8 @@ In **Settings → Connect Accounts**, each site shows **Connected** or **Not con
 
 Click the blue **Run** button at the top of the side panel. It changes to **Reading...** while it works, which takes about 4–5 minutes. You can keep using your browser meanwhile. When it turns green and says **Done**, your sorted posts are ready.
 
+You also get a notification when a run finishes or fails. If none shows up, open **System Settings → Notifications → Brave Browser** (or **Google Chrome**), turn on **Allow notifications**, and set the alert style to **Banners** or **Alerts**. Also check that Do Not Disturb or another Focus mode isn't on.
+
 ### Step 6 (optional): Turn on Device Lock
 
 Without Device Lock, anyone can switch the extension off and every block disappears. Device Lock keeps the blocks on at the Mac level.
@@ -89,6 +91,26 @@ Without Device Lock, anyone can switch the extension off and every block disappe
 6. In **Settings → Device Lock**, click **Check again**. It should say **Connected**.
 
 The same instructions, with a copy button, are in **Settings → Device Lock** whenever it isn't installed.
+
+### Removing Device Lock
+
+**With a code (right away):**
+
+1. In the side panel, open **Settings → Device Lock** and click **Uninstall**.
+2. Answer the math questions. You then get a command with a one-time code, for example:
+
+   ```bash
+   bash "/Library/Application Support/SocmedBlocker/uninstall.sh" K7QM-4F2X
+   ```
+
+3. Click **Copy**, paste it into **Terminal**, press Enter, and type your Mac password.
+4. Restart the browser.
+
+The code works once, for 1 hour. Getting a new code cancels the old one.
+
+**Without a code (24-hour wait):** run the command with no code at the end. The first time, it asks for your password and starts a 24-hour wait. Run the same command again after the time it shows, and the Device Lock is removed.
+
+Removing Device Lock doesn't remove the extension; it keeps blocking inside the browser until you remove it from the browser's Extensions page.
 
 ## Everyday use
 
@@ -110,6 +132,7 @@ The same instructions, with a copy button, are in **Settings → Device Lock** w
 - **"Gemini is busy" or "limit reached":** the free tier has per-minute limits. Wait a minute and press **Retry**; retrying doesn't use up a run.
 - **A window pops up during a run:** if a site refuses to load in the background, the reading window appears instead. Leave it open until the run finishes.
 - **Device Lock says Not installed:** follow step 6 again, then restart the browser.
+- **Settings asks you to run the installer once more:** your Device Lock is from an older version. Follow step 6 again to update it.
 
 ## Privacy
 

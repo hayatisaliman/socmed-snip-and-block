@@ -7,10 +7,43 @@ USER_DIR="$HOME/Library/Application Support/SocmedBlocker"
 SYS_DIR="/Library/Application Support/SocmedBlocker"
 DAEMON="/Library/LaunchDaemons/$LABEL.plist"
 PREFS="/Library/Managed Preferences"
+CODE_FILE="$USER_DIR/uninstall.code"
+WAIT_FILE="$SYS_DIR/uninstall.wait"
+WAIT_SECONDS=86400
 
 if [ "$(id -u)" -eq 0 ]; then
   echo "Run this without sudo. It asks for your password when it needs it."
   exit 1
+fi
+
+now=$(date +%s)
+when() { date -r "$1" "+%a %-d %b, %-I:%M %p"; }
+
+# check code — one-time code from Settings → Device Lock, or the 24-hour wait without one
+if [ $# -gt 0 ]; then
+  code=$(printf '%s' "$*" | tr '[:lower:]' '[:upper:]' | tr -dc 'A-Z0-9')
+  code="${code:0:4}-${code:4}"
+  read -r want expires < "$CODE_FILE" 2>/dev/null || { want=""; expires=0; }
+  got=$(printf '%s' "$code" | shasum -a 256 | cut -c1-64)
+  if [ -z "$want" ] || [ "$got" != "$want" ] || [ "$now" -ge "${expires:-0}" ]; then
+    echo "That code is wrong, already used or expired."
+    echo "Get a new one in the side panel: Settings → Device Lock → Uninstall."
+    exit 1
+  fi
+else
+  started=$(cat "$WAIT_FILE" 2>/dev/null || true)
+  case "$started" in ''|*[!0-9]*) started="" ;; esac
+  if [ -z "$started" ]; then
+    echo "No code given, so removing the Device Lock needs a 24-hour wait."
+    echo "macOS will ask for your password to start the wait."
+    printf '%s\n' "$now" | sudo tee "$WAIT_FILE" >/dev/null || exit 1
+    echo "Wait started. Run this same command again after $(when $((now + WAIT_SECONDS)))."
+    exit 0
+  fi
+  if [ $((now - started)) -lt $WAIT_SECONDS ]; then
+    echo "Still waiting. Run this same command again after $(when $((started + WAIT_SECONDS)))."
+    exit 1
+  fi
 fi
 
 echo "Removing the Device Lock. macOS will ask for your password."

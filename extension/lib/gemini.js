@@ -93,7 +93,8 @@ class GeminiError extends Error {}
 function friendlyError(status, message) {
   if (status === 400 && /api key/i.test(message)) return 'Your Gemini API key isn\'t valid. Check it in Settings.';
   if (status === 403) return 'Gemini refused this API key. Check it in Settings.';
-  if (status === 429) return 'Gemini free-tier limit reached. Wait a minute, then press Retry. Retrying doesn\'t use up a run.';
+  if (status === 404) return 'This Gemini model is no longer available. Choose Auto or another model in Settings.';
+  if (status === 429) return 'Gemini\'s free quota for this model is used up for now. Retrying doesn\'t use up a run.';
   if (status >= 500) return 'Gemini is busy right now. Press Retry in a moment.';
   return `Gemini error ${status}: ${message}`;
 }
@@ -120,6 +121,7 @@ async function call(path, apiKey, init = {}) {
   if (!res.ok) {
     const err = new GeminiError(friendlyError(res.status, data.error?.message || res.statusText));
     err.status = res.status;
+    err.detail = `${res.status} ${data.error?.status || ''} ${String(data.error?.message || res.statusText).slice(0, 300)}`.replace(/\s+/g, ' ');
     throw err;
   }
   return data;
@@ -170,30 +172,68 @@ async function generate(posts, apiKey, model, signal) {
   }
 }
 
+const MAX_FAILS = 6;
+export const LIMIT_COOLDOWN_MS = 15 * 60000;
+
+// nextQuotaReset — free daily quotas reset at midnight Pacific time
+export function nextQuotaReset(now = Date.now()) {
+  const hourIn = t => Number(new Intl.DateTimeFormat('en-US', { timeZone: 'America/Los_Angeles', hour: 'numeric', hourCycle: 'h23' }).format(t));
+  let t = Math.ceil((now + 1) / 36e5) * 36e5;
+  for (let i = 0; i < 26 && hourIn(t) !== 0; i++) t += 36e5;
+  return t;
+}
+
+function quotaError(now = Date.now()) {
+  const at = new Date(nextQuotaReset(now)).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const err = new GeminiError(`Gemini's free quota is used up for now. It usually comes back within a few minutes; if today's limit is used up, after ${at}. Retrying doesn't use up a run.`);
+  err.status = 429;
+  return err;
+}
+
 const switchable = e => e.status === 404 || e.status === 429 || e.status === 0 || e.status >= 500 || (e.status === 400 && /model/i.test(e.message));
 
-// curate — a chosen model is used as is; only Auto switches models
-export async function curate(posts, { apiKey, model }, { signal, onRetry, prefer, avoid = [], onGone } = {}) {
+// curate — a chosen model is used as is; Auto switches models, skipping retired and rate-limited ones
+export async function curate(posts, { apiKey, model }, { signal, onRetry, prefer, avoid = [], onGone, limited = {}, onLimited } = {}) {
   const fixed = isModelId(model);
+  const now = Date.now();
+  const resting = new Set(Object.keys(limited).filter(m => limited[m] > now));
+  const usable = m => !avoid.includes(m) && !resting.has(m);
   let candidates = null;
-  let usedModel = fixed ? model : isModelId(prefer) && !avoid.includes(prefer) ? prefer : null;
+  let usedModel = fixed ? model : isModelId(prefer) && usable(prefer) ? prefer : null;
   if (!usedModel) {
-    candidates = await modelCandidates(apiKey, avoid);
+    candidates = (await modelCandidates(apiKey, avoid)).filter(usable);
+    if (!candidates.length) throw quotaError();
     usedModel = candidates[0];
   }
   let result;
+  let lastReal = null;
+  let sawQuota = false;
+  let fails = 0;
   const tried = new Set();
-  for (let attempt = 0; !result; attempt++) {
+  const gone = new Set(avoid);
+  while (!result) {
     tried.add(usedModel);
     try {
       result = await generate(posts, apiKey, usedModel, signal);
     } catch (e) {
-      if (e.status === 404) onGone?.(usedModel);
-      if (fixed || signal?.aborted || attempt >= 4 || !switchable(e)) throw e;
-      candidates ||= await modelCandidates(apiKey, avoid).catch(() => []);
-      const next = candidates.find(n => !tried.has(n));
-      if (!next) throw e;
-      onRetry?.(`${usedModel}: ${e.message} Trying ${next}.`);
+      if (e.status === 404) {
+        gone.add(usedModel);
+        onGone?.(usedModel);
+      } else {
+        lastReal = e;
+        fails += 1;
+      }
+      if (e.status === 429) {
+        sawQuota = true;
+        onLimited?.(usedModel);
+      }
+      if (fixed || signal?.aborted || !switchable(e)) throw e;
+      const fail = () => (sawQuota ? quotaError() : lastReal || e);
+      if (fails >= MAX_FAILS) throw fail();
+      candidates ||= (await modelCandidates(apiKey, avoid).catch(() => [])).filter(usable);
+      const next = candidates.find(n => !tried.has(n) && !gone.has(n));
+      if (!next) throw fail();
+      onRetry?.(`${usedModel}: ${e.detail || e.message} Trying ${next}.`);
       usedModel = next;
     }
   }
