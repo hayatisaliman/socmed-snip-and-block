@@ -1,16 +1,18 @@
 # Socmed Snip & Block
 
-<p>
-  <img src="docs/side-panel.webp" alt="Sorted Threads posts in the side panel next to the browser" width="49%">
-  <img src="docs/paused.webp" alt="Threads covered while the 15-minute timer is paused, with sorted X posts in the side panel" width="49%">
-</p>
-<p align="center">
-  <img src="docs/similar-posts.webp" alt="A post with +11 similar posts about the same story" width="45%">
-</p>
+<table>
+  <tr>
+    <td><img src="docs/side-panel.webp" alt="Sorted Threads posts in the side panel next to the browser" width="480"></td>
+    <td rowspan="2"><img src="docs/similar-posts.webp" alt="A post with +11 similar posts about the same story" width="395"></td>
+  </tr>
+  <tr>
+    <td><img src="docs/paused.webp" alt="Threads covered while the 15-minute timer is paused, with sorted X posts in the side panel" width="480"></td>
+  </tr>
+</table>
 
 Keep up to date on X and Threads news, without the doom scrolling.
 
-Most blockers cut you off completely, and you end up remove them off. Socmed Snip & Block works differently by giving you a small, fixed amount of it. You can also decide which site for a complete block.
+Socmed Snip & Block works differently: it gives you a small, fixed number of posts, removes repeated posts from your feed, and blocks the rest. You can also choose sites to block completely, and they stay blocked even if the extension is turned off (with Device Lock).
 
 It's a free extension for **Brave** or **Google Chrome** on a **Mac**.
 
