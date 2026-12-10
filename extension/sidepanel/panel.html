@@ -38,9 +38,9 @@
 
     <section id="view-settings" class="view settings" hidden>
       <div class="rules">
-        <p>Fixed rules, reset every day at 3:00 AM:</p>
-        <p>• Run (read feeds) works twice a day.</p>
-        <p>• The 15-minute X &amp; Threads unblock timer works twice a day.</p>
+        <p>Fixed rules:</p>
+        <p>• Run reads your feeds up to 2 times a day. Reset at 3:00 AM.</p>
+        <p>• The timer unblock other X &amp; Threads pages for 15 minutes. Reset every 6 hours.</p>
       </div>
       <div class="card">
         <div class="card-head">
@@ -78,17 +78,6 @@
 
       <div class="card">
         <div class="card-head">
-          <h2>Connect Accounts</h2>
-          <p class="desc">The crawler reads your feeds with the sign-ins saved in this browser.</p>
-        </div>
-        <div class="list">
-          <div class="line"><span class="line-label">X</span><span id="signin-x"></span><button id="login-x" class="btn sm"></button></div>
-          <div class="line"><span class="line-label">Threads</span><span id="signin-threads"></span><button id="login-threads" class="btn sm"></button></div>
-        </div>
-      </div>
-
-      <div class="card">
-        <div class="card-head">
           <h2>Gemini API</h2>
           <p class="desc">Free key from <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">Google AI Studio</a>. Stored only in this browser.</p>
         </div>
@@ -109,6 +98,17 @@
           <div class="btn-row">
             <button id="save-ai" class="btn primary">Save</button>
           </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h2>Connect Accounts</h2>
+          <p class="desc">The crawler reads your feeds with the sign-ins saved in this browser.</p>
+        </div>
+        <div class="list">
+          <div class="line"><span class="line-label">X</span><span id="signin-x"></span><button id="login-x" class="btn sm"></button></div>
+          <div class="line"><span class="line-label">Threads</span><span id="signin-threads"></span><button id="login-threads" class="btn sm"></button></div>
         </div>
       </div>
 

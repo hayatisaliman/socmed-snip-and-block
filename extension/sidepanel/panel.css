@@ -400,7 +400,7 @@ a.lnk:hover { text-decoration: underline; }
   background-position: right 10px center;
   background-size: 14px;
 }
-.rules { margin: 0 4px -4px; display: grid; gap: 2px; font-size: 12px; color: var(--muted); line-height: 1.45; }
+.rules { margin: 0 4px 8px; display: grid; gap: 2px; font-size: 12px; color: var(--muted); line-height: 1.45; }
 .rules p { margin: 0; }
 .settings input:focus, .settings select:focus { outline: 2px solid color-mix(in srgb, var(--accent) 45%, transparent); outline-offset: 0; border-color: var(--accent); }
 .input-row { display: flex; gap: 8px; }

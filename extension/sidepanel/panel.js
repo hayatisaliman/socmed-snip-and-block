@@ -596,7 +596,7 @@ async function renderUpdate() {
       h('span', { class: 'grow' }, `Update available: ${update.latest} (you have ${current})`),
       updateOpen ? null : h('button', { class: 'btn sm primary', onclick: startUpdate }, 'Update now'),
     ),
-    steps,
+    ...(steps ? [steps] : []),
   );
 }
 

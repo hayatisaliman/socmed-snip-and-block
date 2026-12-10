@@ -18,7 +18,13 @@
   let running = true;
   let scrolling = false;
 
-  const send = msg => chrome.runtime.sendMessage(msg).catch(() => {});
+  const send = msg => {
+    try {
+      return chrome.runtime.sendMessage(msg).catch(() => {});
+    } catch {
+      return Promise.resolve();
+    }
+  };
   const forward = body => send({ type: 'relay:payload', body });
   const tellHook = cmd => window.postMessage({ __smb: 'cmd', cmd }, location.origin);
 
