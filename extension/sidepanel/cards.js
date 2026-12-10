@@ -19,7 +19,6 @@ const ICONS = {
   share: '<path d="M12 4v11M7.5 8.5 12 4l4.5 4.5M4.5 14v5.5h15V14"/>',
   send: '<path d="M21 3.5 10.3 14M21 3.5l-6.8 17-3.9-6.5-6.8-3.9z"/>',
   comment: '<path d="M20.4 15.4A8.6 8.6 0 1 0 17 19l3.6 1-.2-4.6z"/>',
-  more: '<circle cx="5.5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="18.5" cy="12" r="1.4"/>',
   play: '<path d="M8 5.5v13l11-6.5z"/>',
   xlogo: '<path d="M17.8 3h3.1l-6.8 7.8 8 10.6h-6.3l-4.9-6.4-5.6 6.4H2.2l7.3-8.3L1.8 3h6.4l4.4 5.9zm-1.1 16.5h1.7L7.4 4.8H5.6z"/>',
 };
@@ -196,7 +195,6 @@ function xCard(p) {
           h('span', { class: 'x-sub' }, `@${a.handle}`),
           p.createdAt ? h('span', { class: 'x-sub' }, '·') : null,
           p.createdAt ? h('span', { class: 'x-sub' }, relTime(p.createdAt, 'x')) : null,
-          icon('more', 'x-more'),
         ),
         translatedText(p, 'x-text', threadChip(p)),
         p.article ? h('div', { class: 'x-article-wrap' }, articleCard(p.article)) : mediaGrid(p.media, 'x-media'),
@@ -225,7 +223,6 @@ function threadsCard(p) {
           h('span', { class: 't-name' }, a.handle),
           a.verified ? badge() : null,
           p.createdAt ? h('span', { class: 't-time' }, relTime(p.createdAt, 'threads')) : null,
-          icon('more', 't-more'),
         ),
         translatedText(p, 't-text', threadChip(p)),
         mediaGrid(p.media, 't-media'),

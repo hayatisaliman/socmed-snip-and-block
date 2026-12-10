@@ -1,4 +1,4 @@
-import { dayKey, nextReset, fmtDuration, fmtClock } from '../lib/time.js';
+import { dayKey, nextReset, fmtDuration, fmtClock, fmtHour } from '../lib/time.js';
 import { FEED_DOMAINS, hostMatches, normalizeDomain } from '../lib/sites.js';
 import { MAX_RUNS, CACHE_KEYS, getSettings, saveSettings, getUsage, getUnblock, unblockState } from '../lib/store.js';
 import { h, postCard } from './cards.js';
@@ -77,7 +77,7 @@ function renderRun(state, runsLeft, retry) {
   }
   const busy = state.status === 'crawling' || state.status === 'summarizing';
   const doneFor = state.doneAt ? DONE_MS - (Date.now() - state.doneAt) : 0;
-  const reset = fmtClock(nextReset());
+  const reset = fmtHour(nextReset());
   let label = 'Run';
   let cls = 'ready';
   let tip = `${runsLeft} of ${MAX_RUNS} runs left today · resets at ${reset}`;
@@ -389,7 +389,7 @@ async function renderSites() {
   if (editingSite) return;
   const [settings, usage] = await Promise.all([getSettings(), getUsage()]);
   const today = usage.day === dayKey();
-  const reset = fmtClock(nextReset());
+  const reset = fmtHour(nextReset());
   $('sites').replaceChildren(...settings.sites.map(site => {
     const used = today ? usage.seconds[site.id] || 0 : 0;
     const limit = site.limitMinutes * 60;
@@ -402,10 +402,10 @@ async function renderSites() {
       h('div', { class: 'site-main' },
         h('div', { class: 'site-name' }, site.domain),
         h('div', { class: 'meta' }, `${fmtDuration(used)} of ${fmtDuration(limit)} used today`),
-        h('div', { class: over ? 'progress over' : 'progress' }, h('div', { style: `width:${limit ? Math.min(100, (used / limit) * 100) : 100}%` })),
-        site.exceptions.length ? h('div', { class: 'meta' }, 'Allowed: ' + site.exceptions.join(', ')) : null,
-        ...tags.map(t => h('div', { class: 'tag' }, t)),
       ),
+      h('div', { class: over ? 'progress over' : 'progress' }, h('div', { style: `width:${limit ? Math.min(100, (used / limit) * 100) : 100}%` })),
+      tags.length ? h('div', { class: 'tags' }, ...tags.map(t => h('div', { class: 'tag' }, t))) : null,
+      site.exceptions.length ? h('div', { class: 'meta allowed' }, 'Allowed: ' + site.exceptions.join(', ')) : null,
       h('div', { class: 'btns' },
         h('button', { class: 'btn sm', onclick: () => editSite(site) }, 'Edit'),
         site.pendingRemove

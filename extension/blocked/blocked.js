@@ -1,4 +1,4 @@
-import { nextReset, fmtClock, fmtDuration } from '../lib/time.js';
+import { nextReset, fmtClock, fmtHour, fmtDuration } from '../lib/time.js';
 import { getSettings } from '../lib/store.js';
 
 const params = new URLSearchParams(location.search);
@@ -16,7 +16,7 @@ if (reason === 'limit') {
   $('message').textContent = site
     ? `You've used your ${fmtDuration(site.limitMinutes * 60)} for today.`
     : 'You\'ve used your time for today.';
-  $('reset').textContent = `Back at ${fmtClock(resetAt)} (in ${left}).`;
+  $('reset').textContent = `Back at ${fmtHour(resetAt)} (in ${left}).`;
 } else if (reason === 'window-ended') {
   const { unblock } = await chrome.storage.local.get('unblock');
   document.title = 'Time\'s up';

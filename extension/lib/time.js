@@ -32,6 +32,10 @@ export function timeAgo(ms, now = Date.now()) {
   return `${Math.floor(s / 86400)}d`;
 }
 
+export function fmtHour(ms) {
+  return new Date(ms).toLocaleTimeString('en-US', { hour: 'numeric', hour12: true });
+}
+
 export function fmtClock(ms) {
   return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }

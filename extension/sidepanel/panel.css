@@ -10,6 +10,7 @@
   --danger: #c2410c;
   --bar: #e4e4e8;
   --warn: #b45309;
+  --tabhover: rgba(0, 0, 0, .05);
   color-scheme: light dark;
 }
 
@@ -24,20 +25,21 @@
     --danger: #f97316;
     --bar: #2c2c33;
     --warn: #f59e0b;
+    --tabhover: #1e1e1e;
   }
 }
 
 body.p-x {
-  --pb: #ffffff; --pf: #0f1419; --ps: #536471; --pl: #eff3f4; --plink: #1d9bf0; --verified: #1d9bf0; --tab: #1d9bf0;
+  --pb: #ffffff; --pf: #0f1419; --ps: #536471; --pl: #eff3f4; --plink: #1d9bf0; --verified: #1d9bf0;
   --pfont: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
 }
 body.p-threads {
-  --pb: #ffffff; --pf: #000000; --ps: #999999; --pl: rgba(0, 0, 0, .15); --plink: #0095f6; --verified: #0095f6; --tab: #000000;
+  --pb: #ffffff; --pf: #000000; --ps: #999999; --pl: rgba(0, 0, 0, .15); --plink: #0095f6; --verified: #0095f6;
   --pfont: system-ui, -apple-system, "Helvetica Neue", Helvetica, Arial, sans-serif;
 }
 @media (prefers-color-scheme: dark) {
   body.p-x { --pb: #000000; --pf: #e7e9ea; --ps: #71767b; --pl: #2f3336; }
-  body.p-threads { --pb: #101010; --pf: #f3f5f7; --ps: #777777; --pl: rgba(243, 245, 247, .15); --tab: #f3f5f7; }
+  body.p-threads { --pb: #101010; --pf: #f3f5f7; --ps: #777777; --pl: rgba(243, 245, 247, .15); }
 }
 
 * { box-sizing: border-box; }
@@ -131,6 +133,7 @@ body:not(.in-settings) .top {
 .ptabs { display: flex; }
 .ptabs button {
   flex: 1;
+  position: relative;
   height: 48px;
   border: 0;
   border-radius: 0;
@@ -140,19 +143,18 @@ body:not(.in-settings) .top {
   cursor: pointer;
   padding: 0;
 }
-.ptabs button:hover { background: rgba(127, 127, 127, .1); }
-.ptabs .label { position: relative; display: inline-block; line-height: 48px; }
+.ptabs button:hover { background: var(--tabhover); }
+.ptabs .label { display: inline-block; line-height: 48px; }
 .ptabs .count { font-weight: 400; font-size: 13px; color: var(--ps); }
 .ptabs button[aria-selected="true"] { color: var(--pf); font-weight: 700; }
-.ptabs button[aria-selected="true"] .label::after {
+.ptabs button[aria-selected="true"]::after {
   content: "";
   position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
-  height: 4px;
-  border-radius: 999px;
-  background: var(--tab);
+  height: 3px;
+  background: var(--pf);
 }
 
 main { padding: 12px 14px 40px; }
@@ -291,7 +293,6 @@ a.lnk:hover { text-decoration: underline; }
 .x-name { font-weight: 700; overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; }
 .x-sub { color: var(--ps); flex-shrink: 0; }
 .x-head .x-sub:first-of-type { flex-shrink: 1; overflow: hidden; text-overflow: ellipsis; }
-.x-more { margin-left: auto; color: var(--ps); }
 .x-text { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 2px; }
 .x-media {
   margin-top: 12px;
@@ -341,7 +342,6 @@ a.lnk:hover { text-decoration: underline; }
 .t-name { font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
 .t-time { color: var(--ps); }
 .thread-chip { display: inline-block; margin-left: 6px; vertical-align: 1px; white-space: nowrap; padding: 0 7px; border-radius: 999px; background: var(--pl); color: var(--ps); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; line-height: 1.5; }
-.t-more { margin-left: auto; color: var(--pf); }
 .t-text { white-space: pre-wrap; overflow-wrap: anywhere; margin-top: 2px; }
 .t-media { display: flex; gap: 6px; margin-top: 8px; overflow-x: auto; scrollbar-width: none; }
 .t-media .cell { position: relative; flex: none; }
@@ -447,7 +447,13 @@ a.lnk:hover { text-decoration: underline; }
 .line-label.grow { font-weight: 400; color: var(--muted); font-size: 12px; }
 .line .btn { flex: none; }
 
-.site { display: flex; gap: 12px; align-items: flex-start; padding: 12px 0; }
+.site { display: grid; grid-template-columns: 1fr auto; column-gap: 12px; row-gap: 4px; align-items: center; padding: 12px 0; }
+.site > .site-main { grid-column: 1; grid-row: 1; align-self: start; }
+.site > .btns { grid-column: 2; grid-row: 1; align-self: start; }
+.site > .progress { grid-column: 1; }
+.site > .tags { grid-column: 2; text-align: right; }
+.site > .allowed { grid-column: 1 / -1; }
+.site.editing > .site-main { grid-column: 1 / -1; }
 .site-main { flex: 1; min-width: 0; display: grid; gap: 4px; }
 .site-name { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; }
 .site .meta { font-size: 12px; color: var(--muted); }
