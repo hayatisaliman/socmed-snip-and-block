@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dayKey, nextReset, fmtDuration } from '../extension/lib/time.js';
+import { dayKey, nextReset, fmtDuration, usageTitle } from '../extension/lib/time.js';
 import { normalizeDomain, siteForHost, isViewerAllowed, isFeedHost } from '../extension/lib/sites.js';
 import { parseX, parseThreads } from '../extension/lib/parse.js';
 import { toDigestItems, compactPosts, buildRequest, thinkingConfig, rankByEngagement } from '../extension/lib/gemini.js';
@@ -434,4 +434,11 @@ test('isNewer compares versions by number', () => {
   assert.equal(isNewer('0.1.9', '0.2.0'), false);
   assert.equal(isNewer(undefined, '0.2.0'), false);
   assert.equal(isNewer('abc', '0.2.0'), false);
+});
+
+test('usageTitle', () => {
+  const site = { id: 'a', domain: 'youtube.com', limitMinutes: 60 };
+  assert.equal(usageTitle(site, 38 * 60, 'S'), 'S\nYoutube\n38m / 1h\n[▓▓▓▓▓▓▓▓░░░░]');
+  assert.equal(usageTitle(site, 90 * 60, 'S'), 'S\nYoutube\n1h / 1h\n[▓▓▓▓▓▓▓▓▓▓▓▓]');
+  assert.equal(usageTitle(null, 0, 'S'), 'S');
 });

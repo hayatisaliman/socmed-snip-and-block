@@ -43,6 +43,7 @@ body.p-threads {
 [hidden] { display: none !important; }
 
 body {
+  text-wrap: pretty;
   margin: 0;
   font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   background: var(--bg);

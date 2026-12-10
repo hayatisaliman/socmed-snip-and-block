@@ -1,4 +1,4 @@
-import { dayKey, nextReset, fmtClock } from './lib/time.js';
+import { dayKey, nextReset, fmtClock, usageTitle } from './lib/time.js';
 import { FEED_DOMAINS, hostOf, hostMatches, isFeedHost, isFeedHome, isViewerAllowed, siteForHost } from './lib/sites.js';
 import { MAX_RUNS, UNBLOCK_MS, UNBLOCK_GAP_MS, CACHE_KEYS, getSettings, saveSettings, getUsage, saveUsage, getUnblock, unblockState, unblockOpen } from './lib/store.js';
 import { applyFeedRules, applySiteRules, blockedUrl } from './lib/rules.js';
@@ -31,6 +31,7 @@ const RETRY_WAIT_MS = 60000;
 const MAX_AUTO_RETRIES = 15;
 
 let crawl = null;
+const shownTitles = new Map();
 let busy = false;
 let noteChain = Promise.resolve();
 let aiAbort = null;
@@ -108,11 +109,23 @@ function scheduleReset() {
 async function syncSiteRules() {
   const [settings, usage] = await Promise.all([getSettings(), getUsage()]);
   const over = settings.sites.filter(s => (usage.seconds[s.id] || 0) >= s.limitMinutes * 60);
+  await showUsage(settings, usage);
   await applySiteRules(over);
   if (!over.length) return;
   for (const t of await chrome.tabs.query({})) {
     const site = siteForHost(hostOf(t.url), over);
     if (site) chrome.tabs.update(t.id, { url: blockedUrl(`r=limit&d=${encodeURIComponent(site.domain)}`) }).catch(() => {});
+  }
+}
+
+// showUsage — per-tab icon hover text for the site in that tab
+async function showUsage(settings, usage, tabs) {
+  for (const t of tabs ?? await chrome.tabs.query({})) {
+    const site = siteForHost(hostOf(t.url), settings.sites);
+    const title = usageTitle(site, site ? usage.seconds[site.id] || 0 : 0);
+    if (shownTitles.get(t.id) === title) continue;
+    shownTitles.set(t.id, title);
+    chrome.action.setTitle({ tabId: t.id, title }).catch(() => {});
   }
 }
 
@@ -148,6 +161,7 @@ async function trackUsage() {
     if (before < s.limitMinutes * 60 && usage.seconds[s.id] >= s.limitMinutes * 60) crossed = true;
   }
   await saveUsage(usage);
+  await showUsage(settings, usage);
   if (crossed) await syncSiteRules();
 }
 
@@ -845,11 +859,17 @@ chrome.alarms.onAlarm.addListener(a => {
   if (a.name === 'update-check') ready.then(() => checkUpdate());
 });
 
-chrome.tabs.onUpdated.addListener((tabId, info) => {
+chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   if (info.url) guardTab(tabId, info.url);
+  if (info.url) ready.then(async () => {
+    shownTitles.delete(tabId);
+    const [settings, usage] = await Promise.all([getSettings(), getUsage()]);
+    await showUsage(settings, usage, [tab]);
+  });
   if (info.url || 'audible' in info) ready.then(syncUnblockFocus);
 });
 
+chrome.tabs.onRemoved.addListener(tabId => shownTitles.delete(tabId));
 chrome.tabs.onActivated.addListener(() => ready.then(syncUnblockFocus));
 chrome.windows.onFocusChanged.addListener(() => ready.then(syncUnblockFocus));
 chrome.idle.onStateChanged.addListener(() => ready.then(syncUnblockFocus));

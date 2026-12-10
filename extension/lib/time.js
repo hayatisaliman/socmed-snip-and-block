@@ -35,3 +35,13 @@ export function timeAgo(ms, now = Date.now()) {
 export function fmtClock(ms) {
   return new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
+
+// usageTitle — toolbar icon hover text
+export function usageTitle(site, used = 0, name = 'Socmed Snip & Block') {
+  if (!site) return name;
+  const limit = site.limitMinutes * 60;
+  const filled = limit ? Math.min(12, Math.round((used / limit) * 12)) : 12;
+  const bar = `[${'▓'.repeat(filled)}${'░'.repeat(12 - filled)}]`;
+  const label = site.domain.slice(0, site.domain.lastIndexOf('.'));
+  return [name, label.charAt(0).toUpperCase() + label.slice(1), `${fmtDuration(Math.min(used, limit))} / ${fmtDuration(limit)}`, bar].join('\n');
+}
