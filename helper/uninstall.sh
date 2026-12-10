@@ -55,10 +55,14 @@ sudo launchctl bootout "system/$LABEL" >/dev/null 2>&1 || true
 sudo rm -f "$DAEMON"
 if [ -f "$SYS_DIR/applied" ]; then
   for b in $BUNDLES; do
-    sudo defaults delete "$PREFS/$b" URLBlocklist >/dev/null 2>&1 || true
-    sudo defaults delete "$PREFS/$b" URLAllowlist >/dev/null 2>&1 || true
+    f="$PREFS/$b.plist"
+    [ -f "$f" ] || continue
+    sudo /usr/bin/plutil -remove URLBlocklist "$f" >/dev/null 2>&1 || true
+    sudo /usr/bin/plutil -remove URLAllowlist "$f" >/dev/null 2>&1 || true
+    [ "$(/usr/bin/plutil -convert json -o - "$f" 2>/dev/null)" = "{}" ] && sudo rm -f "$f"
   done
 fi
+sudo killall cfprefsd >/dev/null 2>&1 || true
 sudo rm -rf "$SYS_DIR"
 
 for dir in "BraveSoftware/Brave-Browser" "Google/Chrome"; do

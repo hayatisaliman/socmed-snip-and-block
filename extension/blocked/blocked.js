@@ -22,7 +22,7 @@ if (reason === 'limit') {
   document.title = 'Time\'s up';
   $('title').textContent = 'Your 15 minutes are up';
   $('message').textContent = unblock?.cooldownUntil
-    ? `X and Threads are blocked again. Your next 15 minutes start at ${fmtClock(unblock.cooldownUntil)}.`
+    ? `X and Threads are blocked again.\nYour next 15 minutes start at ${fmtClock(unblock.cooldownUntil)}.`
     : 'X and Threads are blocked again.';
   const win = await chrome.windows.getCurrent();
   const btn = $('open-panel');
@@ -32,7 +32,7 @@ if (reason === 'limit') {
   const name = params.get('p') === 'threads' ? 'Threads' : 'X';
   document.title = `Signed in to ${name}`;
   $('title').textContent = `You're signed in to ${name}`;
-  $('message').textContent = 'The crawler can read your feed now. You can close this tab.';
+  $('message').textContent = 'The crawler can read your feed now.\nYou can close this tab.';
   const tab = await chrome.tabs.getCurrent();
   const btn = $('open-panel');
   btn.textContent = 'Close tab';

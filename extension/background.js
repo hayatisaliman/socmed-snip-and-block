@@ -152,19 +152,22 @@ async function trackUsage() {
 }
 
 // heartbeat — tells the Mac helper the extension is alive
-async function heartbeat() {
+async function heartbeat(force = false) {
   const settings = await getSettings();
   const block = [...FEED_DOMAINS, ...settings.sites.map(s => s.domain)];
   const allow = [...new Set(settings.sites.flatMap(s => s.exceptions))];
+  const lists = { block: block.join('\n'), allow: allow.join('\n') };
+  const sig = JSON.stringify(lists);
+  const { helperSent } = await chrome.storage.session.get('helperSent');
   let helper = 'ok';
   let helperUninstall = false;
   try {
-    const r = await chrome.runtime.sendNativeMessage(NATIVE_HOST, { block: block.join('\n'), allow: allow.join('\n') });
-    helperUninstall = Boolean(r?.uninstall) && r?.v >= 2;
+    const r = await chrome.runtime.sendNativeMessage(NATIVE_HOST, !force && helperSent === sig ? {} : lists);
+    helperUninstall = Boolean(r?.uninstall) && r?.v >= 3;
   } catch {
     helper = 'missing';
   }
-  await chrome.storage.session.set({ helper, helperUninstall });
+  await chrome.storage.session.set({ helper, helperUninstall, helperSent: helper === 'ok' ? sig : null });
 }
 
 // uninstallCode — one-time code from the helper, valid for 1 hour
@@ -789,7 +792,7 @@ async function handle(msg, sender) {
       await syncSiteRules();
       await heartbeat();
       return;
-    case 'helper:check': return heartbeat();
+    case 'helper:check': return heartbeat(true);
     case 'helper:code': return uninstallCode();
     case 'update:reload': return { reloading: await reloadIfUpdated() };
   }

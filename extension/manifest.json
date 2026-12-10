@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Socmed Snip & Block",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Reads your X and Threads feeds for you, organizes the posts, and blocks feeds and time-wasting sites.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmqEd/f2FhGH2iVxTPpjdI1OFjSD/De6iI05jb4xiTzPp4H6IS/0zeCOOx4z4S7s0cv1Q6et4w4RSoxB3j5rFHw/wL3UZ/6NXNaW0jZGDwXI5s72WIO5kCXrC1WCHw+dOuXFm7SyyoUeWRN+4U0zV8xvq1uTReMwls1L67aO38IFbltOP9Re8AfBXq+aHFbGVY9U/jQ/lP9Ca1hXv+2KghWXsfBGRUsv7SKYKs1fh1ElB/q4DAgggT4e+cPgLW0pnGTSvykzogVMIC0MCaiaxsu8ySSHahU5Emi1k5raHjlTwU0AiA/TTM1KJdoJ7ihwfYbAlWC6n9SJtCJslvoOXrwIDAQAB",
   "minimum_chrome_version": "120",

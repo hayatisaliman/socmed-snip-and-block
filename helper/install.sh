@@ -71,7 +71,7 @@ sudo tee "$DAEMON" >/dev/null <<EOF
     <string>/bin/bash</string>
     <string>$SYS_DIR/watchdog.sh</string>
   </array>
-  <key>StartInterval</key><integer>20</integer>
+  <key>StartInterval</key><integer>60</integer>
   <key>RunAtLoad</key><true/>
 </dict>
 </plist>

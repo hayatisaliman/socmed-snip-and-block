@@ -472,7 +472,7 @@ async function renderHelper() {
   if (helper === 'missing') {
     tools.replaceChildren(installSteps('Without it, turning off the extension removes all blocks. To install it, open Terminal in the Socmed Snip & Block folder (the one with README.md) and run:'));
   } else if (helper === 'ok' && !helperUninstall) {
-    tools.replaceChildren(installSteps('To turn on Uninstall, open Terminal in the Socmed Snip & Block folder (the one with README.md) and run the installer once more:'));
+    tools.replaceChildren(installSteps('Your Device Lock needs an update to keep sites blocked when the extension is off. Open Terminal in the Socmed Snip & Block folder (the one with README.md) and run the installer once more:'));
   } else if (helper === 'ok') {
     tools.replaceChildren(h('div', { class: 'list' }, h('div', { class: 'line' },
       h('span', { class: 'line-label grow' }, 'Remove the Device Lock from this Mac'),
