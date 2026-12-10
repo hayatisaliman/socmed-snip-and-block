@@ -24,7 +24,7 @@ const READ_KEEP = 400;
 const SEEN_SEND = 200;
 const TICK_CAP_S = 45;
 const RETRY_WAIT_MS = 60000;
-const MAX_AUTO_RETRIES = 5;
+const MAX_AUTO_RETRIES = 15;
 
 let crawl = null;
 let busy = false;

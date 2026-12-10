@@ -120,6 +120,14 @@ const mmss = ms => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 6
 $('unblock').onclick = () => call({ type: 'unblock:toggle' }).catch(e => alert(e.message)).finally(renderUnblock);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) renderUnblock(); });
 
+// errorText — says whether Retry happens by itself or needs a press
+function errorText(state, hasRaw) {
+  const msg = state.message || 'Something went wrong.';
+  if (state.stage !== 'ai' || !hasRaw) return msg;
+  if (state.retryAt) return `${msg} Auto retry when the countdown ends.`;
+  return /retry/i.test(msg) ? msg : `${msg} Press Retry.`;
+}
+
 function renderStatus(state, hasRaw) {
   const box = $('status');
   box.replaceChildren();
@@ -144,7 +152,7 @@ function renderStatus(state, hasRaw) {
   } else if (state.status === 'error') {
     box.classList.add('error');
     box.append(h('div', { class: 'body' },
-      h('p', {}, state.message || 'Something went wrong.'),
+      h('p', {}, errorText(state, hasRaw)),
       state.stage === 'ai' && hasRaw
         ? h('div', { class: 'status-actions' }, h('button', { id: 'status-retry', class: 'primary retry', onclick: retryNow }, 'Retry'))
         : null,

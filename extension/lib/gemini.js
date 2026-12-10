@@ -95,7 +95,7 @@ function friendlyError(status, message) {
   if (status === 403) return 'Gemini refused this API key. Check it in Settings.';
   if (status === 404) return 'This Gemini model is no longer available. Choose Auto or another model in Settings.';
   if (status === 429) return 'Gemini\'s free quota for this model is used up for now. Retrying doesn\'t use up a run.';
-  if (status >= 500) return 'Gemini is busy right now. Press Retry in a moment.';
+  if (status >= 500) return 'Gemini is busy right now.';
   return `Gemini error ${status}: ${message}`;
 }
 
@@ -113,7 +113,7 @@ async function call(path, apiKey, init = {}) {
     });
   } catch (e) {
     if (init.signal?.aborted) throw e;
-    const err = new GeminiError(timeout.aborted ? 'Gemini took too long to answer. Press Retry.' : 'Couldn\'t reach Gemini. Check your connection and press Retry.');
+    const err = new GeminiError(timeout.aborted ? 'Gemini took too long to answer.' : 'Couldn\'t reach Gemini. Check your connection.');
     err.status = timeout.aborted ? 504 : 0;
     throw err;
   }
