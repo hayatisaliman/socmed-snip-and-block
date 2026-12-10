@@ -20,6 +20,8 @@ const FEED_MATCHES = FEED_DOMAINS.map(d => `*://*.${d}/*`);
 const STALL_MS = 20000;
 const PLATFORM_MAX_MS = 4 * 60000;
 const MIN_POSTS = 10;
+const READ_KEEP = 400;
+const SEEN_SEND = 200;
 const TICK_CAP_S = 45;
 const RETRY_WAIT_MS = 60000;
 const MAX_AUTO_RETRIES = 5;
@@ -382,7 +384,10 @@ async function startCrawl() {
   const usage = await rollover();
   if (usage.runs >= MAX_RUNS) throw new Error('No runs left today.');
   chrome.alarms.clear('auto-retry');
+  const { readIds = [], rawPosts } = await chrome.storage.local.get(['readIds', 'rawPosts']);
   crawl = {
+    readBefore: new Set([...readIds, ...(rawPosts?.posts || []).map(p => p.id)]),
+    repeats: { x: 0, threads: 0 },
     posts: new Map(),
     counts: { x: 0, threads: 0 },
     target: settings.postsPerPlatform,
@@ -440,7 +445,11 @@ async function runCrawl() {
   const usage = await getUsage();
   usage.runs += 1;
   await saveUsage(usage);
-  await chrome.storage.local.set({ rawPosts: { posts, counts: { ...crawl.counts }, crawledAt: Date.now() } });
+  const { readIds = [] } = await chrome.storage.local.get('readIds');
+  await chrome.storage.local.set({
+    rawPosts: { posts, counts: { ...crawl.counts }, crawledAt: Date.now() },
+    readIds: [...new Set([...posts.map(p => p.id), ...readIds])].slice(0, READ_KEEP),
+  });
   await summarize();
 }
 
@@ -513,7 +522,12 @@ function handlePayload(msg, sender) {
       note(`X: no media found in ${crawl.xSeen} posts; media keys: ${mediaKeyPaths(msg.body).join(', ') || 'none'}`);
     }
   }
+  let repeats = 0;
   for (const post of parsed) {
+    if (crawl.readBefore.has(post.id)) {
+      repeats += 1;
+      continue;
+    }
     const seen = crawl.posts.get(post.id);
     if (seen) {
       if (post.thread && !seen.thread) seen.thread = post.thread;
@@ -523,8 +537,13 @@ function handlePayload(msg, sender) {
     crawl.counts[platform] += 1;
     added += 1;
   }
-  if (!added) return;
-  note(`${LABEL[platform]}: +${added} posts (${crawl.counts[platform]})`);
+  crawl.repeats[platform] += repeats;
+  const skipped = repeats ? `, skipped ${repeats} read in an earlier run` : '';
+  if (!added) {
+    if (repeats) note(`${LABEL[platform]}: no new posts${skipped}`);
+    return;
+  }
+  note(`${LABEL[platform]}: +${added} posts (${crawl.counts[platform]})${skipped}`);
   crawl.lastNew = Date.now();
   if (Date.now() - crawl.lastWrite > 700) {
     crawl.lastWrite = Date.now();
@@ -621,7 +640,10 @@ async function handle(msg, sender) {
     case 'relay:hello': {
       const s = await session();
       const id = sender.tab?.id;
-      if (crawl && id === s.crawlTab) return { role: 'crawler' };
+      if (crawl && id === s.crawlTab) {
+        const seen = [...crawl.readBefore].filter(k => k.startsWith('x:')).slice(0, SEEN_SEND).map(k => k.slice(2));
+        return { role: 'crawler', seen };
+      }
       return { role: s.viewerTabs.includes(id) ? 'viewer' : activeLoginTabs(s).includes(id) ? 'login' : 'none' };
     }
     case 'relay:payload': return handlePayload(msg, sender);

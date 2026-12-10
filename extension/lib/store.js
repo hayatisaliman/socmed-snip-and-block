@@ -30,7 +30,7 @@ export async function saveUsage(usage) {
   await chrome.storage.local.set({ usage });
 }
 
-export const CACHE_KEYS = ['digest', 'rawPosts'];
+export const CACHE_KEYS = ['digest', 'rawPosts', 'readIds'];
 
 export async function getUnblock() {
   const { unblock } = await chrome.storage.local.get('unblock');

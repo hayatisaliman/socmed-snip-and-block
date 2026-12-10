@@ -60,6 +60,7 @@
       watchUnblock();
       return;
     }
+    if (r?.seen?.length) window.postMessage({ __smb: 'cmd', cmd: 'seen', ids: r.seen }, location.origin);
     queue.splice(0).forEach(forward);
     notes.splice(0).forEach(text => send({ type: 'relay:note', text }));
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once: true });

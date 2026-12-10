@@ -13,6 +13,9 @@
   let stopped = false;
   let threadsPagerDoc = null;
   let wantPaging = false;
+  let seenBefore = [];
+  let seenNoted = false;
+  const xSeen = new Set();
   const observers = new Set();
 
   // IntersectionObserver wrapper — minimized windows never fire it, so kick() fires it by hand
@@ -117,6 +120,7 @@
         template = req;
         note(`feed request seen (${req.method}, ${Object.keys(req.headers).length} headers)`);
       }
+      for (const m of String(text).matchAll(/"entryId":"tweet-(\d+)"/g)) xSeen.add(m[1]);
       cursor = xCursor(text) || cursor;
       if (!cursor) note(`no next-page cursor yet (${xCursorInfo})`);
       resumeIfReady();
@@ -481,17 +485,27 @@
     return origSend.call(this, body);
   };
 
+  // withSeenTweets — tells X which posts were already read, this run and earlier ones
+  function withSeenTweets(vars) {
+    const out = { ...vars, cursor, count: 20 };
+    delete out.requestContext;
+    if (!Array.isArray(vars.seenTweetIds)) {
+      if (!seenNoted) { seenNoted = true; note('feed request has no seenTweetIds, read posts are only filtered locally'); }
+      return out;
+    }
+    out.seenTweetIds = [...new Set([...xSeen, ...seenBefore])].slice(0, 300);
+    if (!seenNoted) { seenNoted = true; note(`sending ${out.seenTweetIds.length} read post ids so X skips them`); }
+    return out;
+  }
+
   function nextX() {
     const u = new URL(template.url);
     if (template.method === 'GET') {
-      const vars = JSON.parse(u.searchParams.get('variables') || '{}');
-      delete vars.requestContext;
-      u.searchParams.set('variables', JSON.stringify({ ...vars, cursor, count: 20 }));
+      u.searchParams.set('variables', JSON.stringify(withSeenTweets(JSON.parse(u.searchParams.get('variables') || '{}'))));
       return { ...template, url: u.href };
     }
     const body = JSON.parse(template.body || '{}');
-    delete body.variables?.requestContext;
-    body.variables = { ...body.variables, cursor, count: 20 };
+    body.variables = withSeenTweets(body.variables || {});
     return { ...template, body: JSON.stringify(body) };
   }
 
@@ -608,6 +622,7 @@
     if (e.source !== window || e.data?.__smb !== 'cmd') return;
     if (e.data.cmd === 'paginate') paginate();
     if (e.data.cmd === 'stop') stopped = true;
+    if (e.data.cmd === 'seen' && Array.isArray(e.data.ids)) seenBefore = e.data.ids.filter(id => /^\d+$/.test(id));
   });
 
   if (!isX) {

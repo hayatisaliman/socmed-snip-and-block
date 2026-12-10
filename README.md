@@ -27,7 +27,7 @@ It's a free extension for **Brave** or **Google Chrome** on a **Mac**.
 - **Posts sorted by topic.** Opinion, Tech, Life, Sports and more, so you can skip straight to what you care about.
 - **15 minutes on the real sites, every 6 hours.** Need to check notifications or reply to someone? The timer opens X and Threads for 15 minutes, which you can pause and resume. The endless home feeds stay blocked even then.
 - **Block other sites too.** Give any site a daily time limit, for example 1 hour of YouTube.
-- **Hard to switch off on impulse.** The optional Device Lock keeps everything blocked even if the extension is turned off. Removing it means answering 100 math questions for a one-time code, or waiting 24 hours.
+- **Hard to switch off on impulse.** The optional Device Lock keeps everything blocked even if the extension is turned off. Removing it means answering 100 math questions for an uninstall code.
 
 ## What you need
 

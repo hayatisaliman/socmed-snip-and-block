@@ -563,11 +563,8 @@ async function renderUninstall() {
 
 async function renderCache() {
   const bytes = await chrome.storage.local.getBytesInUse(CACHE_KEYS);
-  const { digest, rawPosts } = await chrome.storage.local.get(CACHE_KEYS);
   const size = bytes > 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`;
-  $('cache-size').textContent = bytes
-    ? `${rawPosts?.posts?.length || 0} posts in ${digest?.items?.length || 0} groups · ${size}`
-    : 'Empty';
+  $('cache-size').textContent = bytes ? size : 'Empty';
   $('clear-cache').disabled = !bytes;
 }
 
@@ -603,7 +600,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
   if (changes.crawlState || changes.digest || changes.usage || changes.settings || changes.rawPosts) renderFeed();
   if (changes.usage || changes.settings) renderSites();
-  if (changes.digest || changes.rawPosts) renderCache();
+  if (changes.digest || changes.rawPosts || changes.readIds) renderCache();
   if (changes.lastRun) renderRunLog();
   if (changes.unblock) renderUnblock();
 });
