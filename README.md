@@ -72,7 +72,7 @@ In **Settings → Connect Accounts**, each site shows **Connected** or **Not con
 
 Click the blue **Run** button at the top of the side panel. It changes to **Reading...** while it works, which takes about 4–5 minutes. You can keep using your browser meanwhile. When it turns green and says **Done**, your sorted posts are ready.
 
-You also get a notification when a run finishes or fails. If none shows up, open **System Settings → Notifications → Brave Browser** (or **Google Chrome**), turn on **Allow notifications**, and set the alert style to **Banners** or **Alerts**. Also check that Do Not Disturb or another Focus mode isn't on.
+You also get a notification when a run finishes or fails. If none shows up, open **System Settings → Notifications → Brave Browser** (or **Google Chrome**), turn on **Allow notifications**. Also check that Do Not Disturb or another Focus mode isn't on.
 
 ### Step 6 (optional): Turn on Device Lock
 
@@ -94,21 +94,13 @@ The same instructions, with a copy button, are in **Settings → Device Lock** w
 
 ### Removing Device Lock
 
-**With a code (right away):**
-
 1. In the side panel, open **Settings → Device Lock** and click **Uninstall**.
-2. Answer the math questions. You then get a command with a one-time code, for example:
+2. Answer the math questions. You then get a command with a one-time code.
 
-   ```bash
-   bash "/Library/Application Support/SocmedBlocker/uninstall.sh" K7QM-4F2X
-   ```
-
-3. Click **Copy**, paste it into **Terminal**, press Enter, and type your Mac password.
+3. Click **Copy**. Open the **Terminal** app. Paste the command, press Enter, and type your Mac password (Nothing shows while you type; that's normal). Then, press Enter.
 4. Restart the browser.
 
 The code works once, for 1 hour. Getting a new code cancels the old one.
-
-**Without a code (24-hour wait):** run the command with no code at the end. The first time, it asks for your password and starts a 24-hour wait. Run the same command again after the time it shows, and the Device Lock is removed.
 
 Removing Device Lock doesn't remove the extension; it keeps blocking inside the browser until you remove it from the browser's Extensions page.
 
@@ -116,15 +108,9 @@ Removing Device Lock doesn't remove the extension; it keeps blocking inside the 
 
 | Button | What it does |
 |---|---|
-| **Run** | Reads and sorts your feeds. 2 a day. After both are used it shows **Last Run**. |
-| **Timer** | Starts, pauses or resumes your 15 minutes on X and Threads. It's grey while you wait for the next 6-hour window. |
-| **Gear** | Settings: blocked sites, accounts, Gemini, Device Lock. |
-| **Category chips** | Show only one topic, such as Opinion or Tech. |
-| **+N similar** | Shows other posts about the same story. |
+| **Run** | Reads and sorts your feeds. Max 2x a day. After both are used it shows **Last Run** in grey. |
+| **Timer** | Starts, pauses or resumes your 15 minutes on X and Threads that are outside the processed posts (eg. Notification, Saved, Message, Your custom feed, etc). It's grey while you wait for the next 6-hour window. |
 
-**Adding a time limit:** go to **Settings → Blocked Sites → Add a site**, type the site (for example `youtube.com`), pick hours and minutes, and click **Add site**. Time counts only while the site is in your front tab or playing sound. To keep part of a site open, add it under **Exceptions**, such as `music.youtube.com`.
-
-**Changing your mind:** lowering a limit or adding a site works right away. Raising a limit or removing a site waits until 3:00 AM, so you can't undo a limit on impulse.
 
 ## If something goes wrong
 

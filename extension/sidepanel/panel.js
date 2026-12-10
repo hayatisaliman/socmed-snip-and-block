@@ -200,7 +200,6 @@ function itemBlock(it) {
   const p = it.post;
   const similarList = it.similar.length ? h('div', { class: 'similar', hidden: true },
     ...it.similar.map(s => h('div', { class: 'sim' },
-      h('span', { class: `badge ${s.platform}` }, PLATFORM_LABEL[s.platform]),
       h('b', {}, '@' + s.author.handle),
       h('span', { class: 'sim-text' }, snippet(s)),
       h('button', { class: 'link', onclick: () => openPost(s.url) }, 'Open'),

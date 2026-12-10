@@ -234,8 +234,6 @@ body:not(.in-settings) .muted { color: var(--ps); }
 .p-threads .similar { padding-left: 48px; }
 .sim { display: flex; gap: 6px; align-items: baseline; font-size: 12px; margin: 5px 0; color: var(--pf); min-width: 0; }
 .sim-text { flex: 1; min-width: 0; color: var(--ps); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.badge { font-size: 10px; font-weight: 700; border-radius: 4px; padding: 1px 5px; background: var(--pf); color: var(--pb); flex: none; }
-.badge.threads { background: var(--ps); }
 
 .avatar { border-radius: 50%; object-fit: cover; flex: none; display: block; background: var(--pl); }
 .avatar.fallback { display: grid; place-items: center; color: var(--ps); font-weight: 700; font-size: 15px; }
