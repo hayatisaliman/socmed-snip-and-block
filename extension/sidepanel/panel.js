@@ -65,6 +65,7 @@ async function renderFeed() {
 
 // renderRun — Run, Reading, Done (green, 5 min), Last Run
 let doneTimer = null;
+let seenDoneAt = null;
 function renderRun(state, runsLeft, retry) {
   const run = $('run');
   run.dataset.mode = retry ? 'retry' : 'run';
@@ -90,6 +91,8 @@ function renderRun(state, runsLeft, retry) {
   run.disabled = cls !== 'ready' || !hasKey;
   clearTimeout(doneTimer);
   if (doneFor > 0) doneTimer = setTimeout(renderFeed, doneFor + 100);
+  if (doneFor > 0 && state.doneAt !== seenDoneAt) window.scrollTo({ top: 0, behavior: 'smooth' });
+  seenDoneAt = state.doneAt;
 }
 
 // renderUnblock — timer button: start, pause, resume; grey during the 6-hour gap
