@@ -23,6 +23,7 @@ function showSettings(open) {
   $('platform-tabs').hidden = open;
   $('settings-btn').setAttribute('aria-pressed', String(open));
   document.body.classList.toggle('in-settings', open);
+  if (open) getSettings().then(s => fillModels(s.apiKey, s.model));
 }
 $('settings-btn').onclick = () => showSettings($('view-settings').hidden);
 
@@ -86,11 +87,12 @@ async function renderUnblock() {
   const btn = $('unblock');
   btn.className = `timer-btn ${st.status}`;
   btn.disabled = st.status === 'cooldown';
-  $('unblock-time').textContent = st.status === 'running' || st.status === 'paused' ? mmss(st.leftMs) : '';
+  $('unblock-time').textContent = ['running', 'paused', 'away'].includes(st.status) ? mmss(st.leftMs) : '';
   btn.title = {
     ready: 'Open X and Threads for 15 minutes',
     running: `Pause · ${mmss(st.leftMs)} left`,
     paused: `Resume · ${mmss(st.leftMs)} left`,
+    away: `Paused while X and Threads aren't the open tab · ${mmss(st.leftMs)} left. Resumes when you go back. Click to pause fully.`,
     expired: 'Time\'s up',
     cooldown: `Next 15 minutes at ${fmtClock(st.until)}`,
   }[st.status];
@@ -118,7 +120,7 @@ function renderStatus(state, hasRaw) {
         h('p', { class: 'muted small' }, state.visible
           ? `${PLATFORM_LABEL[state.platform] || 'The site'} refused background loading, so the crawler window is showing. Keep it visible until it finishes.`
           : 'Reading in a minimized window. You can keep browsing.'),
-        h('button', { onclick: () => call({ type: 'crawl:cancel' }) }, 'Cancel'),
+        h('div', { class: 'status-actions' }, h('button', { onclick: () => call({ type: 'crawl:cancel' }) }, 'Cancel')),
       ),
     );
   } else if (state.status === 'summarizing') {
@@ -128,12 +130,18 @@ function renderStatus(state, hasRaw) {
     box.append(h('div', { class: 'body' },
       h('p', {}, state.message || 'Something went wrong.'),
       state.stage === 'ai' && hasRaw
-        ? h('button', { class: 'primary', onclick: () => call({ type: 'summarize:retry' }).catch(e => alert(e.message)) }, 'Retry')
+        ? h('div', { class: 'status-actions' }, h('button', { class: 'primary', onclick: () => call({ type: 'summarize:retry' }).catch(e => alert(e.message)) }, 'Retry'))
         : null,
     ));
   } else {
     box.hidden = true;
   }
+}
+
+// snippet — one-line preview for a similar post
+function snippet(s) {
+  const text = s.translation?.text || s.text || s.article?.title || (s.quoted ? `Quote: ${s.quoted.text || s.quoted.article?.title || ''}` : '') || (s.media?.length ? (s.media[0].video ? 'Video' : 'Photo') : '');
+  return text.length > 110 ? text.slice(0, 110) + '…' : text;
 }
 
 function renderDigest(digest) {
@@ -178,7 +186,7 @@ function itemBlock(it) {
     ...it.similar.map(s => h('div', { class: 'sim' },
       h('span', { class: `badge ${s.platform}` }, PLATFORM_LABEL[s.platform]),
       h('b', {}, '@' + s.author.handle),
-      h('span', { class: 'sim-text' }, s.text.slice(0, 110) + (s.text.length > 110 ? '…' : '')),
+      h('span', { class: 'sim-text' }, snippet(s)),
       h('button', { class: 'link', onclick: () => openPost(s.url) }, 'Open'),
     ))) : null;
   const similarBtn = similarList ? h('button', {
@@ -214,21 +222,32 @@ $('run').onclick = async () => {
   renderFeed();
 };
 
+// flash — confirms on the button itself, width held so nothing shifts
+function flash(btn, text, ms = 1500) {
+  if (!btn.dataset.label) btn.dataset.label = btn.textContent;
+  btn.style.minWidth = `${btn.offsetWidth}px`;
+  btn.textContent = text;
+  clearTimeout(btn.flashTimer);
+  btn.flashTimer = setTimeout(() => { btn.textContent = btn.dataset.label; btn.style.minWidth = ''; }, ms);
+}
+
 // settings — Gemini
+const MODEL_LIST_TTL = 10 * 60000;
 async function fillModels(apiKey, chosen) {
   const sel = $('model');
-  let { modelList } = await chrome.storage.local.get('modelList');
-  if (apiKey && (!modelList || modelList.key !== apiKey.slice(-6))) {
-    $('model-note').textContent = 'Loading models…';
+  let { modelList, goneModels = [] } = await chrome.storage.local.get(['modelList', 'goneModels']);
+  if (apiKey && (!modelList || modelList.key !== apiKey.slice(-6) || !(Date.now() - modelList.at < MODEL_LIST_TTL))) {
+    const sameKey = modelList?.key === apiKey.slice(-6);
+    if (!sameKey) $('model-note').textContent = 'Loading models…';
     try {
-      modelList = { key: apiKey.slice(-6), models: await listModels(apiKey) };
+      modelList = { key: apiKey.slice(-6), at: Date.now(), models: await listModels(apiKey) };
       await chrome.storage.local.set({ modelList });
       $('model-note').textContent = '';
     } catch (e) {
       $('model-note').textContent = `Couldn't load models: ${e.message}`;
     }
   }
-  const models = (modelList?.models || []).filter(isTextModel);
+  const models = (modelList?.models || []).filter(m => isTextModel(m) && !goneModels.includes(m.id));
   if (isModelId(chosen) && !models.some(m => m.id === chosen)) models.unshift({ id: chosen, label: chosen });
   sel.replaceChildren(h('option', { value: 'auto' }, 'Auto (switches if one is busy or at its limit)'),
     ...models.map(m => h('option', { value: m.id }, `${m.label} · ${m.id}`)));
@@ -254,9 +273,16 @@ $('save-ai').onclick = async () => {
   s.postsPerPlatform = clampNum($('per-platform').value, 30, 200, 100);
   delete s.maxResults;
   await saveSettings(s);
-  await fillAiSettings();
-  $('save-ai-note').textContent = 'Saved.';
-  setTimeout(() => { $('save-ai-note').textContent = ''; }, 2000);
+  $('per-platform').value = s.postsPerPlatform;
+  flash($('save-ai'), 'Saved');
+  await fillModels(s.apiKey, s.model);
+};
+
+$('model').onchange = async () => {
+  const s = await getSettings();
+  s.model = $('model').value || 'auto';
+  await saveSettings(s);
+  flash($('save-ai'), 'Saved');
 };
 
 $('toggle-key').onclick = () => {
@@ -366,6 +392,7 @@ function editSite(site) {
 $('add-site').onsubmit = async e => {
   e.preventDefault();
   const note = $('site-note');
+  note.textContent = '';
   const domain = normalizeDomain($('site-domain').value);
   if (!domain) { note.textContent = 'Enter a site like youtube.com.'; return; }
   if (FEED_DOMAINS.some(d => hostMatches(domain, d))) { note.textContent = 'X and Threads are already blocked.'; return; }
@@ -383,8 +410,8 @@ $('add-site').onsubmit = async e => {
   }]);
   $('site-domain').value = '';
   $('site-exceptions').value = '';
-  note.textContent = `Added ${domain}.`;
-  setTimeout(() => { note.textContent = ''; }, 2500);
+  note.textContent = '';
+  flash(e.submitter || $('add-site').querySelector('[type=submit]'), 'Added');
 };
 
 // settings — Device Lock and cache
@@ -414,8 +441,7 @@ const INSTALL_CMD = 'bash helper/install.sh';
 function copyButton(text) {
   const btn = h('button', { class: 'btn sm', onclick: async () => {
     await navigator.clipboard.writeText(text);
-    btn.textContent = 'Copied';
-    setTimeout(() => { btn.textContent = 'Copy'; }, 1500);
+    flash(btn, 'Copied');
   } }, 'Copy');
   return btn;
 }
@@ -509,8 +535,7 @@ async function renderRunLog() {
 
 $('copy-run-log').onclick = async () => {
   await navigator.clipboard.writeText($('run-log').textContent);
-  $('copy-run-log').textContent = 'Copied';
-  setTimeout(() => { $('copy-run-log').textContent = 'Copy'; }, 1500);
+  flash($('copy-run-log'), 'Copied');
 };
 
 function renderAll() {

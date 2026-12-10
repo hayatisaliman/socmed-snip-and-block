@@ -21,6 +21,7 @@ const ICONS = {
   comment: '<path d="M20.4 15.4A8.6 8.6 0 1 0 17 19l3.6 1-.2-4.6z"/>',
   more: '<circle cx="5.5" cy="12" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="18.5" cy="12" r="1.4"/>',
   play: '<path d="M8 5.5v13l11-6.5z"/>',
+  xlogo: '<path d="M17.8 3h3.1l-6.8 7.8 8 10.6h-6.3l-4.9-6.4-5.6 6.4H2.2l7.3-8.3L1.8 3h6.4l4.4 5.9zm-1.1 16.5h1.7L7.4 4.8H5.6z"/>',
 };
 
 function icon(name, cls = '') {
@@ -81,10 +82,10 @@ function richText(text) {
   return out;
 }
 
-function postText(text, cls) {
-  if (!text) return null;
+function postText(text, cls, tail = null) {
+  if (!text) return tail ? h('div', { class: cls }, tail) : null;
   const long = text.length > 300 || text.split('\n').length > 7;
-  const body = h('div', { class: long ? `${cls} clamp` : cls }, ...richText(text));
+  const body = h('div', { class: long ? `${cls} clamp` : cls }, ...richText(text), tail);
   if (!long) return body;
   const more = h('button', {
     class: 'show-more',
@@ -93,13 +94,33 @@ function postText(text, cls) {
   return [body, more];
 }
 
+const SPEEDS = [1, 1.5, 2];
+let speed = (() => { try { return Number(localStorage.getItem('videoSpeed')) || 1; } catch { return 1; } })();
+
+// speedButton — 1x / 1.5x / 2x, shared by every video and remembered
+function speedButton(video) {
+  const btn = h('button', { class: 'speed-btn', type: 'button', title: 'Playback speed' });
+  const apply = () => { video.defaultPlaybackRate = speed; video.playbackRate = speed; btn.textContent = `${speed}×`; };
+  apply();
+  video.addEventListener('play', apply);
+  const onSpeed = () => (btn.isConnected ? apply() : document.removeEventListener('videospeed', onSpeed));
+  document.addEventListener('videospeed', onSpeed);
+  btn.onclick = e => {
+    e.stopPropagation();
+    speed = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length] || 1;
+    try { localStorage.setItem('videoSpeed', String(speed)); } catch {}
+    document.dispatchEvent(new Event('videospeed'));
+  };
+  return btn;
+}
+
 function mediaGrid(media, cls) {
   const list = (media || []).map(m => (typeof m === 'string' ? { url: m, video: false } : m)).filter(m => m.url || m.src).slice(0, 4);
   if (!list.length) return null;
   return h('div', { class: `${cls} n${list.length}` }, ...list.map(m => {
     if (m.video && m.src) {
       const video = h('video', { src: m.src, poster: m.url, controls: true, playsinline: true, preload: 'none', loop: m.gif, muted: m.gif });
-      const cell = h('div', { class: 'cell' }, video);
+      const cell = h('div', { class: 'cell' }, video, m.gif ? null : speedButton(video));
       video.addEventListener('error', () => { if (m.url) cell.replaceChildren(h('img', { src: m.url, alt: '', referrerpolicy: 'no-referrer' }), h('div', { class: 'play' }, icon('play'))); else cell.remove(); });
       return cell;
     }
@@ -112,6 +133,53 @@ function mediaGrid(media, cls) {
 
 function stat(name, n, cls) {
   return h('span', { class: `stat ${cls}` }, icon(name), h('span', { class: 'num' }, count(n)));
+}
+
+// translatedText — English by default, original one tap away
+function translatedText(p, cls, tail) {
+  const tr = p.translation;
+  if (!tr?.text) return postText(p.text, cls, tail);
+  const wrap = h('div', { class: 'tr' });
+  let showingOriginal = false;
+  const toggle = h('button', { class: 'tr-toggle', onclick: () => { showingOriginal = !showingOriginal; draw(); } });
+  const draw = () => {
+    toggle.textContent = showingOriginal ? 'Show translation' : 'Show original';
+    wrap.replaceChildren(...[postText(showingOriginal ? p.text : tr.text, cls, tail)].flat().filter(Boolean),
+      h('div', { class: 'tr-note' }, `Translated from ${tr.from || 'another language'} · `, toggle));
+  };
+  draw();
+  return wrap;
+}
+
+function articleCard(a) {
+  return h('div', { class: 'x-article' },
+    a.cover ? h('img', { class: 'x-article-cover', src: a.cover, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }) : null,
+    h('div', { class: 'x-article-body' },
+      h('div', { class: 'x-article-label' }, icon('xlogo'), 'Article'),
+      h('div', { class: 'x-article-title' }, a.title),
+      a.preview ? h('div', { class: 'x-article-preview' }, a.preview) : null,
+    ),
+  );
+}
+
+function xQuote(q) {
+  const media = !q.article && q.media?.[0];
+  return h('div', { class: 'x-quote' },
+    h('div', { class: 'x-head x-quote-head' },
+      avatar(q.author, 20),
+      h('span', { class: 'x-name' }, q.author.name || q.author.handle),
+      q.author.verified ? badge() : null,
+      h('span', { class: 'x-sub' }, `@${q.author.handle}`),
+      q.createdAt ? h('span', { class: 'x-sub' }, `· ${relTime(q.createdAt, 'x')}`) : null,
+    ),
+    q.text ? h('div', { class: 'x-text clamp-4 x-quote-text' }, ...richText(q.text)) : null,
+    q.article ? articleCard(q.article) : null,
+    media ? h('img', { class: 'x-quote-media', src: media.url, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }) : null,
+  );
+}
+
+function threadChip(p) {
+  return p.thread ? h('span', { class: 'thread-chip' }, `${p.thread.index}/${p.thread.total}`) : null;
 }
 
 function xCard(p) {
@@ -130,17 +198,9 @@ function xCard(p) {
           p.createdAt ? h('span', { class: 'x-sub' }, relTime(p.createdAt, 'x')) : null,
           icon('more', 'x-more'),
         ),
-        postText(p.text, 'x-text'),
-        mediaGrid(p.media, 'x-media'),
-        q ? h('div', { class: 'x-quote' },
-          h('div', { class: 'x-head' },
-            avatar(q.author, 20),
-            h('span', { class: 'x-name' }, q.author.name || q.author.handle),
-            q.author.verified ? badge() : null,
-            h('span', { class: 'x-sub' }, `@${q.author.handle}`),
-          ),
-          h('div', { class: 'x-text clamp-4' }, ...richText(q.text)),
-        ) : null,
+        translatedText(p, 'x-text', threadChip(p)),
+        p.article ? h('div', { class: 'x-article-wrap' }, articleCard(p.article)) : mediaGrid(p.media, 'x-media'),
+        q ? xQuote(q) : null,
         h('div', { class: 'x-actions' },
           stat('reply', p.metrics.replies, 'reply'),
           stat('repost', p.metrics.reposts, 'repost'),
@@ -167,7 +227,7 @@ function threadsCard(p) {
           p.createdAt ? h('span', { class: 't-time' }, relTime(p.createdAt, 'threads')) : null,
           icon('more', 't-more'),
         ),
-        postText(p.text, 't-text'),
+        translatedText(p, 't-text', threadChip(p)),
         mediaGrid(p.media, 't-media'),
         q ? h('div', { class: 't-quote' },
           h('div', { class: 't-head' }, avatar(q.author, 24), h('span', { class: 't-name' }, q.author.handle), q.author.verified ? badge() : null),

@@ -125,7 +125,7 @@ async function call(path, apiKey, init = {}) {
   return data;
 }
 
-export const isModelId = m => typeof m === 'string' && /^gemini-[a-z0-9.-]+$/.test(m);
+export const isModelId = m => typeof m === 'string' && /^[a-z][a-z0-9.]*-[a-z0-9.-]+$/.test(m);
 
 // listModels — text models this key can call, as { id, label }
 export async function listModels(apiKey) {
@@ -137,14 +137,14 @@ export async function listModels(apiKey) {
 }
 
 // isTextModel — Gemini text models; no image, audio, live, embedding or other special models
-export const isTextModel = m => isModelId(m.id) && !/latest/.test(m.id)
-  && !/image|banana|tts|audio|speech|live|robotic|computer|embed|vision|veo|imagen|lyria/i.test(`${m.id} ${m.label}`);
+export const isTextModel = m => isModelId(m.id) && !/latest/.test(m.id) && /gemini/i.test(`${m.id} ${m.label}`)
+  && !/gemma|image|banana|tts|audio|speech|live|robotic|computer|embed|vision|veo|imagen|lyria/i.test(`${m.id} ${m.label}`);
 
 // modelCandidates — newest stable Flash first, then other Flash, then Flash-Lite
-export async function modelCandidates(apiKey) {
+export async function modelCandidates(apiKey, avoid = []) {
   const version = n => Number((n.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || 0);
   const names = (await listModels(apiKey)).map(m => m.id)
-    .filter(n => /^gemini-[\d.]+-flash/.test(n) && !/thinking|exp|\d{2}-\d{2}/.test(n));
+    .filter(n => /^gemini-[\d.]+-flash/.test(n) && !/thinking|exp|\d{2}-\d{2}/.test(n) && !avoid.includes(n));
   names.sort((a, b) => (/lite/.test(a) - /lite/.test(b)) || (/preview/.test(a) - /preview/.test(b)) || (version(b) - version(a)));
   if (!names.length) throw new GeminiError('No usable Gemini Flash model found for this API key.');
   return names;
@@ -172,11 +172,13 @@ async function generate(posts, apiKey, model, signal) {
 
 const switchable = e => e.status === 404 || e.status === 429 || e.status === 0 || e.status >= 500 || (e.status === 400 && /model/i.test(e.message));
 
-export async function curate(posts, { apiKey, model }, { signal, onRetry, prefer } = {}) {
+// curate — a chosen model is used as is; only Auto switches models
+export async function curate(posts, { apiKey, model }, { signal, onRetry, prefer, avoid = [], onGone } = {}) {
+  const fixed = isModelId(model);
   let candidates = null;
-  let usedModel = isModelId(model) ? model : isModelId(prefer) ? prefer : null;
+  let usedModel = fixed ? model : isModelId(prefer) && !avoid.includes(prefer) ? prefer : null;
   if (!usedModel) {
-    candidates = await modelCandidates(apiKey);
+    candidates = await modelCandidates(apiKey, avoid);
     usedModel = candidates[0];
   }
   let result;
@@ -186,8 +188,9 @@ export async function curate(posts, { apiKey, model }, { signal, onRetry, prefer
     try {
       result = await generate(posts, apiKey, usedModel, signal);
     } catch (e) {
-      if (signal?.aborted || attempt >= 4 || !switchable(e)) throw e;
-      candidates ||= await modelCandidates(apiKey).catch(() => []);
+      if (e.status === 404) onGone?.(usedModel);
+      if (fixed || signal?.aborted || attempt >= 4 || !switchable(e)) throw e;
+      candidates ||= await modelCandidates(apiKey, avoid).catch(() => []);
       const next = candidates.find(n => !tried.has(n));
       if (!next) throw e;
       onRetry?.(`${usedModel}: ${e.message} Trying ${next}.`);
@@ -202,4 +205,42 @@ export async function curate(posts, { apiKey, model }, { signal, onRetry, prefer
   try { parsed = JSON.parse(text); } catch { throw new GeminiError('Gemini\'s answer was cut off or malformed. Press Retry.'); }
   const items = toDigestItems(parsed.groups, posts);
   return { items, model: usedModel, retried, unsorted: items.filter(i => i.unsorted).length };
+}
+
+const SKIP_LANGS = new Set(['en', 'ms', 'in', 'id', 'und', 'zxx', 'qme', 'qam', 'qht', 'qct', 'qst', 'art']);
+
+// needsTranslation — X gives a language code; Threads doesn't, so Gemini decides
+export const needsTranslation = p => Boolean(p.text) && (p.platform !== 'x' || (p.lang && !SKIP_LANGS.has(p.lang)));
+
+const TRANSLATE_SYSTEM = `Translate social media posts into natural English.
+Input is JSON posts with id and text. Skip any post already in English or Malay (Bahasa Melayu, Indonesian, or mixed with English); do not list it.
+For every other post return id, from (the source language's English name) and en (the full English translation, keeping line breaks, @handles, #hashtags and links). No other text.`;
+
+const TRANSLATE_SCHEMA = {
+  type: 'OBJECT',
+  properties: { items: { type: 'ARRAY', items: { type: 'OBJECT', properties: { id: { type: 'STRING' }, from: { type: 'STRING' }, en: { type: 'STRING' } }, required: ['id', 'from', 'en'] } } },
+  required: ['items'],
+};
+
+// translatePosts — Map of post id to { text, from }
+export async function translatePosts(posts, apiKey, model, signal) {
+  const list = posts.filter(needsTranslation);
+  if (!list.length) return new Map();
+  const byKey = new Map(list.map((p, i) => [`t${i + 1}`, p]));
+  const generationConfig = { responseMimeType: 'application/json', responseSchema: TRANSLATE_SCHEMA, temperature: 0.1 };
+  const thinking = thinkingConfig(model);
+  if (thinking) generationConfig.thinkingConfig = thinking;
+  const body = {
+    systemInstruction: { parts: [{ text: TRANSLATE_SYSTEM }] },
+    contents: [{ role: 'user', parts: [{ text: JSON.stringify([...byKey].map(([id, p]) => ({ id, text: clip(p.text, 2000) }))) }] }],
+    generationConfig,
+  };
+  const data = await call(`models/${model}:generateContent`, apiKey, { method: 'POST', body: JSON.stringify(body), signal });
+  const text = (data.candidates?.[0]?.content?.parts || []).filter(p => !p.thought).map(p => p.text || '').join('');
+  const out = new Map();
+  for (const it of JSON.parse(text || '{}').items || []) {
+    const p = byKey.get(it.id);
+    if (p && it.en?.trim() && it.en.trim() !== p.text.trim()) out.set(p.id, { text: it.en.trim(), from: it.from || '' });
+  }
+  return out;
 }

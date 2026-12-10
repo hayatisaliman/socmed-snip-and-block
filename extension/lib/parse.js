@@ -32,6 +32,13 @@ export function parseX(body) {
   const posts = new Map();
   for (const root of jsonChunks(body)) {
     walk(root, o => {
+      if (Array.isArray(o.items) && o.items.some(i => i?.item?.itemContent?.tweet_results)) {
+        const chain = o.items.map(i => i?.item?.itemContent).filter(c => c?.tweet_results && !c.promotedMetadata)
+          .map(c => normalizeTweet(c.tweet_results.result)).filter(Boolean);
+        markThread(chain);
+        for (const p of chain) posts.set(p.id, p);
+        return false;
+      }
       if (!o.tweet_results) return;
       if (!o.promotedMetadata) {
         const p = normalizeTweet(o.tweet_results.result);
@@ -43,9 +50,45 @@ export function parseX(body) {
   return [...posts.values()];
 }
 
+// markThread — self-thread position, e.g. 1/7
+function markThread(chain) {
+  if (chain.length < 2 || chain.some(p => p.thread || p.repostedBy || p.author.handle !== chain[0].author.handle)) return;
+  chain.forEach((p, i) => { p.thread = { index: i + 1, total: chain.length }; });
+}
+
 function unwrapTweet(r) {
   if (r?.__typename === 'TweetWithVisibilityResults') r = r.tweet;
-  return r?.legacy && r.rest_id ? r : null;
+  return r?.rest_id && (r.legacy || r.details) ? r : null;
+}
+
+const xQuotedRaw = t => t.quoted_status_result?.result || t.quoted_tweet_results?.result || t.legacy?.quoted_status_result?.result;
+const xRetweetRaw = t => t.legacy?.retweeted_status_result?.result || t.legacy?.retweeted_status_results?.result || t.retweeted_status_results?.result;
+
+function xCreatedAt(t) {
+  const ms = Number(t.details?.created_at_ms ?? t.created_at_ms);
+  return ms || Date.parse(t.legacy?.created_at ?? t.details?.created_at ?? t.created_at) || null;
+}
+
+function xCount(t, key) {
+  return Number(t.legacy?.[key] ?? t.counts?.[key] ?? t.details?.[key] ?? t.details?.counts?.[key]) || 0;
+}
+
+function xImage(node) {
+  let found = null;
+  const visit = n => {
+    if (found || !n || typeof n !== 'object') return;
+    found = n.original_img_url || n.media_url_https || null;
+    if (!found) for (const k in n) visit(n[k]);
+  };
+  visit(node);
+  return found;
+}
+
+// xArticle — X Article title, preview and cover
+function xArticle(t) {
+  const a = t.article?.article_results?.result;
+  if (!a?.title) return null;
+  return { title: a.title, preview: a.preview_text || '', cover: xImage(a.cover_media || a.cover_media_results || a) };
 }
 
 function xUser(t) {
@@ -59,43 +102,87 @@ function xUser(t) {
 }
 
 function xText(t) {
-  const L = t.legacy;
+  const L = t.legacy || {};
   const note = t.note_tweet?.note_tweet_results?.result;
-  let text = note?.text ?? L.full_text ?? '';
+  let text = note?.text ?? t.details?.full_text ?? L.full_text ?? '';
   for (const u of [...(note?.entity_set?.urls || []), ...(L.entities?.urls || [])]) {
     if (u.url && u.expanded_url) text = text.split(u.url).join(u.expanded_url);
   }
-  const media = L.extended_entities?.media || L.entities?.media || [];
-  for (const m of media) if (m.url) text = text.split(m.url).join('');
-  return {
-    text: decode(text).trim(),
-    media: media.filter(m => m.media_url_https).slice(0, 4).map(m => {
-      const video = m.type === 'video' || m.type === 'animated_gif';
-      return { url: m.media_url_https, video, src: video ? xVideoSrc(m) : null, gif: m.type === 'animated_gif' };
-    }),
-  };
+  const legacyMedia = L.extended_entities?.media || L.entities?.media || [];
+  for (const m of legacyMedia) if (m.url) text = text.split(m.url).join('');
+  const media = legacyMedia.some(m => m.media_url_https) ? legacyMedia.filter(m => m.media_url_https).slice(0, 4).map(xLegacyMedia) : xFoundMedia(t);
+  for (const m of media) if (m.tco) text = text.split(m.tco).join('');
+  return { text: decode(text).trim(), media: media.map(({ tco, ...m }) => m) };
 }
 
-function xVideoSrc(m) {
-  const mp4 = (m.video_info?.variants || []).filter(v => v.content_type === 'video/mp4' && v.url);
+function xLegacyMedia(m) {
+  const video = m.type === 'video' || m.type === 'animated_gif';
+  return { url: m.media_url_https, video, src: video ? xVideoSrc(m.video_info?.variants) : null, gif: m.type === 'animated_gif' };
+}
+
+// xFoundMedia — media wherever X puts it now, outside quoted, reposted and user objects
+function xFoundMedia(t) {
+  const out = [];
+  const seen = new Set();
+  const skip = new Set(['quoted_status_result', 'quoted_tweet_results', 'retweeted_status_result', 'retweeted_status_results', 'core', 'user_results', 'card', 'article', 'author_community_relationship']);
+  const visit = (node, key) => {
+    if (!node || typeof node !== 'object' || out.length >= 4 || skip.has(key)) return;
+    const info = node.media_info || node;
+    const img = node.media_url_https || info.original_img_url || info.preview_image?.original_img_url || null;
+    if (img && !seen.has(img)) {
+      seen.add(img);
+      const kind = String(node.type || info.__typename || '').toLowerCase();
+      const video = /video|gif/.test(kind);
+      out.push({ url: img, video, src: video ? xVideoSrc(node.video_info?.variants || info.variants) : null, gif: /gif/.test(kind), tco: node.url || null });
+      return;
+    }
+    for (const k in node) visit(node[k], k);
+  };
+  visit(t, '');
+  return out;
+}
+
+function xVideoSrc(variants) {
+  const mp4 = (variants || []).filter(v => v.content_type === 'video/mp4' && v.url);
   if (!mp4.length) return null;
-  mp4.sort((a, b) => (a.bitrate || 0) - (b.bitrate || 0));
-  return (mp4.filter(v => (v.bitrate || 0) <= 2200000).pop() || mp4[0]).url;
+  const rate = v => v.bitrate || v.bit_rate || 0;
+  mp4.sort((a, b) => rate(a) - rate(b));
+  return (mp4.filter(v => rate(v) <= 2200000).pop() || mp4[0]).url;
+}
+
+// mediaKeyPaths — where "media" keys sit in the first tweet, for the run log
+export function mediaKeyPaths(body) {
+  const paths = new Set();
+  for (const root of jsonChunks(body)) {
+    let tweet = null;
+    walk(root, o => { if (!tweet && o.tweet_results?.result) { tweet = o.tweet_results.result; return false; } });
+    const visit = (node, path, depth) => {
+      if (!node || typeof node !== 'object' || depth > 7 || paths.size > 12) return;
+      for (const k in node) {
+        if (/quoted|retweeted|user_results/.test(k)) continue;
+        const p = Array.isArray(node) ? path : path ? `${path}.${k}` : k;
+        if (/media|img|photo|video/i.test(k)) paths.add(p);
+        visit(node[k], p, depth + 1);
+      }
+    };
+    if (tweet) { visit(tweet, '', 0); break; }
+  }
+  return [...paths];
 }
 
 function normalizeTweet(raw) {
   let t = unwrapTweet(raw);
   if (!t) return null;
   let repostedBy = null;
-  const rt = unwrapTweet(t.legacy.retweeted_status_result?.result);
+  const rt = unwrapTweet(xRetweetRaw(t));
   if (rt) {
     repostedBy = xUser(t).handle;
     t = rt;
   }
-  const L = t.legacy;
   const author = xUser(t);
   const { text, media } = xText(t);
-  const q = unwrapTweet(t.quoted_status_result?.result);
+  const q = unwrapTweet(xQuotedRaw(t));
+  const qBody = q ? xText(q) : null;
   return {
     id: `x:${t.rest_id}`,
     platform: 'x',
@@ -103,16 +190,25 @@ function normalizeTweet(raw) {
     author,
     text,
     media,
-    createdAt: Date.parse(L.created_at) || null,
+    createdAt: xCreatedAt(t),
+    lang: t.legacy?.lang || t.details?.lang || null,
     metrics: {
-      likes: L.favorite_count || 0,
-      reposts: L.retweet_count || 0,
-      replies: L.reply_count || 0,
-      quotes: L.quote_count || 0,
+      likes: xCount(t, 'favorite_count'),
+      reposts: xCount(t, 'retweet_count'),
+      replies: xCount(t, 'reply_count'),
+      quotes: xCount(t, 'quote_count'),
       views: Number(t.views?.count) || 0,
     },
     repostedBy,
-    quoted: q ? { author: xUser(q), text: xText(q).text } : null,
+    article: xArticle(t),
+    quoted: q ? {
+      author: xUser(q),
+      text: qBody.text,
+      media: qBody.media.slice(0, 1),
+      createdAt: xCreatedAt(q),
+      article: xArticle(q),
+      url: `https://x.com/${xUser(q).handle || 'i'}/status/${q.rest_id}`,
+    } : null,
   };
 }
 
@@ -121,6 +217,13 @@ export function parseThreads(body) {
   const posts = new Map();
   for (const root of jsonChunks(body)) {
     walk(root, (o, key) => {
+      if (Array.isArray(o.thread_items)) {
+        const chain = o.thread_items.map(i => i?.post).filter(p => isThreadsPost(p) && !p.ad_id && !p.is_ad)
+          .map(normalizeThread).filter(Boolean);
+        markThread(chain);
+        for (const p of chain) posts.set(p.id, p);
+        return false;
+      }
       if (!isThreadsPost(o)) return;
       if (key !== 'quoted_post' && !o.ad_id && !o.is_ad) {
         const p = normalizeThread(o);
@@ -174,6 +277,7 @@ function normalizeThread(o) {
   }
   const info = o.text_post_app_info || {};
   const qp = info.share_info?.quoted_post;
+  const self = info.self_thread_info;
   return {
     id: `threads:${o.code}`,
     platform: 'threads',
@@ -191,5 +295,6 @@ function normalizeThread(o) {
     },
     repostedBy,
     quoted: isThreadsPost(qp) ? { author: threadsAuthor(qp.user), text: threadsText(qp) } : null,
+    thread: self?.self_thread_length > 1 ? { index: self.post_position_in_self_thread || 1, total: self.self_thread_length } : null,
   };
 }

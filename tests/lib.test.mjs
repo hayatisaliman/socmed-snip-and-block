@@ -207,6 +207,9 @@ test('15-minute window: running, paused, used up, then 6 hours later', async () 
   assert.deepEqual([running.status, running.leftMs], ['running', UNBLOCK_MS - 60000]);
   const paused = unblockState({ usedMs: 5 * 60000, runningSince: null }, t);
   assert.deepEqual([paused.status, paused.leftMs, unblockOpen(paused)], ['paused', 10 * 60000, true]);
+  const away = unblockState({ usedMs: 5 * 60000, runningSince: null, autoPaused: true }, t);
+  assert.deepEqual([away.status, away.leftMs, unblockOpen(away)], ['away', 10 * 60000, true]);
+  assert.equal(unblockState({ usedMs: 0, runningSince: null, autoPaused: true }, t).status, 'away');
   assert.equal(unblockState({ usedMs: 10 * 60000, runningSince: t - 5 * 60000 }, t).status, 'expired');
   const gap = { usedMs: UNBLOCK_MS, runningSince: null, cooldownUntil: t + UNBLOCK_GAP_MS };
   assert.equal(unblockState(gap, t + 1000).status, 'cooldown');
@@ -215,7 +218,7 @@ test('15-minute window: running, paused, used up, then 6 hours later', async () 
   assert.deepEqual([later.status, later.leftMs, later.fresh], ['ready', UNBLOCK_MS, true]);
 });
 
-test('curate moves to another model when one is busy', async () => {
+test('Auto moves to another model when one is busy; a chosen model never switches', async () => {
   const { curate } = await import('../extension/lib/gemini.js');
   const calls = [];
   const realFetch = globalThis.fetch;
@@ -230,11 +233,18 @@ test('curate moves to another model when one is busy', async () => {
   try {
     const posts = [{ id: 'a', platform: 'x', text: 'hi', metrics: {}, author: {}, media: [] }];
     const retries = [];
-    const r = await curate(posts, { apiKey: 'k', model: 'gemini-9-flash' }, { onRetry: m => retries.push(m) });
+    const r = await curate(posts, { apiKey: 'k', model: 'auto' }, { prefer: 'gemini-9-flash', onRetry: m => retries.push(m) });
     assert.equal(r.model, 'gemini-8-flash');
     assert.equal(r.items.length, 1);
     assert.equal(retries.length, 1);
     assert.deepEqual(calls, ['models/gemini-9-flash:generateContent', 'models?pageSize=200', 'models/gemini-8-flash:generateContent']);
+    calls.length = 0;
+    await assert.rejects(curate(posts, { apiKey: 'k', model: 'gemini-9-flash' }), /overloaded|busy/);
+    assert.deepEqual(calls, ['models/gemini-9-flash:generateContent']);
+    calls.length = 0;
+    const auto = await curate(posts, { apiKey: 'k', model: 'auto' }, { avoid: ['gemini-9-flash'] });
+    assert.equal(auto.model, 'gemini-8-flash');
+    assert.deepEqual(calls, ['models?pageSize=200', 'models/gemini-8-flash:generateContent']);
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -273,4 +283,62 @@ test('uninstall quiz: whole answers, × or ÷ in every question, math order resp
     assert.equal(js, q.answer, q.text);
     assert.ok(Number.isInteger(q.answer) && q.answer >= 0 && q.answer <= 300, q.text);
   }
+});
+
+test('thread position: Threads self-threads and X self-conversations get index/total', () => {
+  const t = parseThreads(JSON.stringify({ node: { thread_items: [
+    { post: thread('T1', 'kim', 'part one') }, { post: thread('T2', 'kim', 'part two') }, { post: thread('T3', 'kim', 'part three') },
+  ] } }));
+  assert.deepEqual(t.map(p => p.thread), [{ index: 1, total: 3 }, { index: 2, total: 3 }, { index: 3, total: 3 }]);
+  const mixed = parseThreads(JSON.stringify({ node: { thread_items: [{ post: thread('M1', 'kim', 'a') }, { post: thread('M2', 'lee', 'b') }] } }));
+  assert.ok(mixed.every(p => !p.thread));
+  const [lone] = parseThreads(JSON.stringify({ node: { thread_items: [{ post: thread('S1', 'f1', 'Link in first comment', {
+    text_post_app_info: { self_thread_info: { self_thread_length: 2, post_position_in_self_thread: 1 } },
+  }) }] } }));
+  assert.deepEqual(lone.thread, { index: 1, total: 2 });
+  const x = parseX(JSON.stringify({ entries: [{ entryId: 'home-conversation-9', content: { items: [
+    { item: { itemContent: { tweet_results: { result: tweet('8', 'dave', 'one') } } } },
+    { item: { itemContent: { tweet_results: { result: tweet('9', 'dave', 'two') } } } },
+  ] } }] }));
+  assert.deepEqual(x.map(p => p.thread), [{ index: 1, total: 2 }, { index: 2, total: 2 }]);
+});
+
+test('X media found outside legacy entities', () => {
+  const t = tweet('77', 'zed', 'pic https://t.co/m1', { entities: { urls: [] } });
+  delete t.legacy.extended_entities;
+  t.media_entities = [
+    { url: 'https://t.co/m1', media_info: { __typename: 'ApiImage', original_img_url: 'https://pbs.twimg.com/media/a.jpg' } },
+    { media_info: { __typename: 'ApiVideo', preview_image: { original_img_url: 'https://pbs.twimg.com/v.jpg' }, variants: [{ content_type: 'video/mp4', url: 'https://video.twimg.com/v.mp4', bit_rate: 832000 }] } },
+  ];
+  const [p] = parseX(JSON.stringify({ x: { tweet_results: { result: t } } }));
+  assert.deepEqual(p.media, [
+    { url: 'https://pbs.twimg.com/media/a.jpg', video: false, src: null, gif: false },
+    { url: 'https://pbs.twimg.com/v.jpg', video: true, src: 'https://video.twimg.com/v.mp4', gif: false },
+  ]);
+  assert.equal(p.text, 'pic');
+});
+
+test('X new shape: details text, created_at_ms, quoted_tweet_results with an Article', () => {
+  const q = { rest_id: '200', details: { full_text: 'quoted body', created_at_ms: 1765000000000 },
+    core: { user_results: { result: { core: { screen_name: 'koe', name: 'DAN KOE' } } } },
+    article: { article_results: { result: { title: 'How to fix', preview_text: 'If you are', cover_media: { media_info: { original_img_url: 'https://pbs.twimg.com/cover.jpg' } } } } } };
+  const t = { rest_id: '100', details: { full_text: 'Solo esa frase.', created_at_ms: 1765200000000, lang: 'es' }, counts: { favorite_count: 9 },
+    core: { user_results: { result: { core: { screen_name: 'ann', name: 'Ann' } } } }, quoted_tweet_results: { result: q } };
+  const [p] = parseX(JSON.stringify({ x: { tweet_results: { result: t } } }));
+  assert.equal(p.text, 'Solo esa frase.');
+  assert.equal(p.createdAt, 1765200000000);
+  assert.equal(p.metrics.likes, 9);
+  assert.equal(p.lang, 'es');
+  assert.deepEqual(p.media, []);
+  assert.equal(p.quoted.author.handle, 'koe');
+  assert.equal(p.quoted.createdAt, 1765000000000);
+  assert.deepEqual(p.quoted.article, { title: 'How to fix', preview: 'If you are', cover: 'https://pbs.twimg.com/cover.jpg' });
+});
+
+test('needsTranslation: X by language code, Threads always asks Gemini', async () => {
+  const { needsTranslation } = await import('../extension/lib/gemini.js');
+  assert.ok(needsTranslation({ platform: 'x', lang: 'es', text: 'hola' }));
+  assert.ok(!needsTranslation({ platform: 'x', lang: 'en', text: 'hi' }));
+  assert.ok(!needsTranslation({ platform: 'x', lang: 'in', text: 'hai' }));
+  assert.ok(needsTranslation({ platform: 'threads', text: 'こんにちは' }));
 });

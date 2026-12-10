@@ -2,8 +2,8 @@ import { dayKey, nextReset, fmtClock } from './lib/time.js';
 import { FEED_DOMAINS, hostOf, hostMatches, isFeedHost, isFeedHome, isViewerAllowed, siteForHost } from './lib/sites.js';
 import { MAX_RUNS, UNBLOCK_MS, UNBLOCK_GAP_MS, CACHE_KEYS, getSettings, saveSettings, getUsage, saveUsage, getUnblock, unblockState, unblockOpen } from './lib/store.js';
 import { applyFeedRules, applySiteRules, blockedUrl } from './lib/rules.js';
-import { parsePayload } from './lib/parse.js';
-import { curate } from './lib/gemini.js';
+import { parsePayload, mediaKeyPaths } from './lib/parse.js';
+import { curate, translatePosts } from './lib/gemini.js';
 
 const NATIVE_HOST = 'com.socmedblocker.helper';
 const PLATFORMS = [
@@ -148,6 +148,7 @@ async function tick() {
   await rollover();
   await expireLoginTabs();
   await checkUnblock();
+  await syncUnblockFocus();
   await trackUsage();
   await heartbeat();
 }
@@ -191,24 +192,77 @@ async function openInCurrentTab(url, windowId) {
   await chrome.tabs.update(tab.id, { url });
 }
 
-// toggleUnblock — starts, pauses or resumes the 15-minute window on X and Threads
-async function toggleUnblock() {
+let unblockChain = Promise.resolve();
+const serialUnblock = fn => (unblockChain = unblockChain.then(fn, fn));
+
+const postKey = url => {
+  const m = String(url).match(/^https:\/\/(?:www\.)?(?:x|twitter)\.com\/[^/]+\/status\/(\d+)/) || String(url).match(/^https:\/\/(?:www\.)?threads\.(?:com|net)\/@[^/]+\/post\/([A-Za-z0-9_-]+)/);
+  return m ? `${/status/.test(m[0]) ? 'x' : 'threads'}:${m[1]}` : null;
+};
+
+// poolKeys — ids of posts in the last run, which never count against the timer
+async function poolKeys() {
+  const { rawPosts, digest } = await chrome.storage.local.get(['rawPosts', 'digest']);
+  const keys = new Set((rawPosts?.posts || []).map(p => p.id));
+  for (const it of digest?.items || []) for (const p of [it.post, ...(it.similar || [])]) if (p) keys.add(p.id);
+  return keys;
+}
+
+// viewingFeed — focused active tab or an audible tab is X/Threads, crawler and saved posts excluded
+async function viewingFeed() {
+  if ((await chrome.idle.queryState(60)) === 'locked') return false;
+  const { crawlTab, crawlWindow, viewerTabs } = await session();
+  const pool = await poolKeys();
+  const isFeed = t => {
+    const url = t?.url || t?.pendingUrl || '';
+    if (!t || t.id === crawlTab || t.windowId === crawlWindow || !isFeedHost(hostOf(url))) return false;
+    if (viewerTabs.includes(t.id) && isViewerAllowed(url)) return false;
+    return !pool.has(postKey(url));
+  };
+  const win = await chrome.windows.getLastFocused().catch(() => null);
+  if (win?.focused && win.id !== crawlWindow) {
+    const [tab] = await chrome.tabs.query({ active: true, windowId: win.id });
+    if (isFeed(tab)) return true;
+  }
+  return (await chrome.tabs.query({ audible: true })).some(isFeed);
+}
+
+function pauseUnblock(u, auto) {
+  chrome.alarms.clear('unblock-end');
+  clearTimeout(unblockTimer);
+  unblockTimer = null;
+  return { ...u, usedMs: u.usedMs + Date.now() - u.runningSince, runningSince: null, autoPaused: auto };
+}
+
+function resumeUnblock(u, leftMs) {
+  scheduleUnblockEnd(leftMs);
+  return { ...u, runningSince: Date.now(), autoPaused: false };
+}
+
+// toggleUnblock — starts, pauses or resumes the 15-minute window; counts only while X/Threads is in view
+const toggleUnblock = () => serialUnblock(async () => {
   let u = await getUnblock();
   const st = unblockState(u);
   if (st.status === 'cooldown') throw new Error(`Your next 15 minutes start at ${fmtClock(st.until)}.`);
   if (st.status === 'expired') return endUnblock();
-  if (st.fresh) u = { usedMs: 0, runningSince: null, cooldownUntil: 0 };
-  if (st.status === 'running') {
-    u = { ...u, usedMs: u.usedMs + Date.now() - u.runningSince, runningSince: null };
-    chrome.alarms.clear('unblock-end');
-    clearTimeout(unblockTimer);
-  } else {
-    u = { ...u, runningSince: Date.now() };
-    scheduleUnblockEnd(st.leftMs);
-  }
+  if (st.fresh) u = { usedMs: 0, runningSince: null, cooldownUntil: 0, autoPaused: false };
+  if (st.status === 'running') u = pauseUnblock(u, false);
+  else if (st.status === 'away') u = { ...u, autoPaused: false };
+  else if (await viewingFeed()) u = resumeUnblock(u, st.leftMs);
+  else u = { ...u, autoPaused: true };
   await chrome.storage.local.set({ unblock: u });
   await refreshFeedRules();
-}
+});
+
+// syncUnblockFocus — auto-pause when X/Threads leaves view, auto-resume when it's back
+const syncUnblockFocus = () => serialUnblock(async () => {
+  const u = await getUnblock();
+  const st = unblockState(u);
+  if (st.status !== 'running' && st.status !== 'away') return;
+  const viewing = await viewingFeed();
+  if (st.status === 'running' && !viewing) await chrome.storage.local.set({ unblock: pauseUnblock(u, true) });
+  else if (st.status === 'away' && viewing) await chrome.storage.local.set({ unblock: resumeUnblock(u, st.leftMs) });
+});
 
 let unblockTimer = null;
 function scheduleUnblockEnd(ms) {
@@ -403,7 +457,7 @@ async function crawlPlatform(p) {
         : null;
       if (!reason) return;
       clearInterval(timer);
-      note(`${LABEL[p.id]}: stopped (${reason}) with ${crawl.counts[p.id]} posts`);
+      note(`${LABEL[p.id]}: stopped (${reason}) with ${crawl.counts[p.id]} posts${p.id === 'x' ? `, ${crawl.xMedia || 0} with media` : ''}`);
       chrome.tabs.sendMessage(crawl.tabId, { type: 'crawler:stop' }).catch(() => {});
       crawl.platform = null;
       resolve();
@@ -425,8 +479,21 @@ function handlePayload(msg, sender) {
   const platform = hostMatches(host, 'x.com') || hostMatches(host, 'twitter.com') ? 'x' : 'threads';
   if (platform !== crawl.platform) return;
   let added = 0;
-  for (const post of parsePayload(platform, msg.body)) {
-    if (crawl.posts.has(post.id)) continue;
+  const parsed = parsePayload(platform, msg.body);
+  if (platform === 'x' && parsed.length) {
+    crawl.xSeen = (crawl.xSeen || 0) + parsed.length;
+    crawl.xMedia = (crawl.xMedia || 0) + parsed.filter(p => p.media.length).length;
+    if (!crawl.xMedia && crawl.xSeen >= 20 && !crawl.xMediaNoted) {
+      crawl.xMediaNoted = true;
+      note(`X: no media found in ${crawl.xSeen} posts; media keys: ${mediaKeyPaths(msg.body).join(', ') || 'none'}`);
+    }
+  }
+  for (const post of parsed) {
+    const seen = crawl.posts.get(post.id);
+    if (seen) {
+      if (post.thread && !seen.thread) seen.thread = post.thread;
+      continue;
+    }
     crawl.posts.set(post.id, post);
     crawl.counts[platform] += 1;
     added += 1;
@@ -440,14 +507,29 @@ function handlePayload(msg, sender) {
   }
 }
 
+// translateItems — English versions of non-English lead posts; a failure keeps the originals
+async function translateItems(items, settings, model, signal) {
+  if (!model || !items.length) return;
+  const t0 = Date.now();
+  try {
+    const leads = items.map(it => it.post);
+    const map = await translatePosts(leads, settings.apiKey, model, signal);
+    for (const p of leads) if (map.has(p.id)) p.translation = map.get(p.id);
+    note(`Gemini: translated ${map.size} posts to English in ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+  } catch (e) {
+    note(`Gemini: translation skipped: ${e.message}`);
+  }
+}
+
 async function summarize() {
   const { rawPosts } = await chrome.storage.local.get('rawPosts');
   if (!rawPosts?.posts?.length) throw new Error('No saved posts to summarize.');
   await setCrawlState({ status: 'summarizing', counts: rawPosts.counts });
   try {
     const settings = await getSettings();
-    note('Sending to Gemini');
-    const { goodModel } = await chrome.storage.local.get('goodModel');
+    note(`Sending to Gemini, model ${settings.model}`);
+    const { goodModel, goneModels = [] } = await chrome.storage.local.get(['goodModel', 'goneModels']);
+    const gone = new Set(goneModels);
     const abort = new AbortController();
     aiAbort = abort;
     const results = await Promise.all(['x', 'threads'].map(async platform => {
@@ -456,7 +538,7 @@ async function summarize() {
       const t0 = Date.now();
       const secs = () => ((Date.now() - t0) / 1000).toFixed(1);
       try {
-        const r = await curate(posts, settings, { signal: abort.signal, prefer: goodModel, onRetry: msg => note(`Gemini ${LABEL[platform]}: ${msg}`) });
+        const r = await curate(posts, settings, { signal: abort.signal, prefer: goodModel, avoid: goneModels, onGone: m => gone.add(m), onRetry: msg => note(`Gemini ${LABEL[platform]}: ${msg}`) });
         note(`Gemini ${LABEL[platform]}: ${posts.length} posts → ${r.items.length} groups (${r.unsorted} left unsorted) in ${secs()}s, model ${r.model}${r.retried ? ', changed thinking setting' : ''}`);
         return r;
       } catch (e) {
@@ -466,9 +548,13 @@ async function summarize() {
         }
         throw e;
       }
-    })).finally(() => { if (aiAbort === abort) aiAbort = null; });
+    })).finally(async () => {
+      if (aiAbort === abort) aiAbort = null;
+      if (gone.size > goneModels.length) await chrome.storage.local.set({ goneModels: [...gone] });
+    });
     const items = results.flatMap(r => r.items);
     const used = results.find(r => r.items.length)?.model;
+    await translateItems(items, settings, used, abort.signal);
     if (used) await chrome.storage.local.set({ goodModel: used });
     await chrome.storage.local.set({
       digest: { createdAt: Date.now(), crawledAt: rawPosts.crawledAt, counts: rawPosts.counts, total: rawPosts.posts.length, items },
@@ -589,7 +675,12 @@ chrome.alarms.onAlarm.addListener(a => {
 
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   if (info.url) guardTab(tabId, info.url);
+  if (info.url || 'audible' in info) ready.then(syncUnblockFocus);
 });
+
+chrome.tabs.onActivated.addListener(() => ready.then(syncUnblockFocus));
+chrome.windows.onFocusChanged.addListener(() => ready.then(syncUnblockFocus));
+chrome.idle.onStateChanged.addListener(() => ready.then(syncUnblockFocus));
 
 chrome.tabs.onRemoved.addListener(async tabId => {
   const s = await session();
