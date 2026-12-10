@@ -69,7 +69,7 @@ body:not(.in-settings) .top {
   border-bottom-color: var(--pl);
 }
 
-.title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 8px 4px 14px; }
+.title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 8px 8px 14px; }
 .logo { display: block; border-radius: 6px; }
 .head-actions { display: flex; align-items: center; gap: 4px; flex: 1; justify-content: flex-end; }
 .run-btn {
