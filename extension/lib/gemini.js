@@ -208,6 +208,7 @@ export async function curate(posts, { apiKey, model }, { signal, onRetry, prefer
 }
 
 const SKIP_LANGS = new Set(['en', 'ms', 'in', 'id', 'und', 'zxx', 'qme', 'qam', 'qht', 'qct', 'qst', 'art']);
+const KEEP_ORIGINAL = /english|malay|melayu|indonesia|bahasa/i;
 
 // needsTranslation — X gives a language code; Threads doesn't, so Gemini decides
 export const needsTranslation = p => Boolean(p.text) && (p.platform !== 'x' || (p.lang && !SKIP_LANGS.has(p.lang)));
@@ -240,7 +241,8 @@ export async function translatePosts(posts, apiKey, model, signal) {
   const out = new Map();
   for (const it of JSON.parse(text || '{}').items || []) {
     const p = byKey.get(it.id);
-    if (p && it.en?.trim() && it.en.trim() !== p.text.trim()) out.set(p.id, { text: it.en.trim(), from: it.from || '' });
+    if (!p || !it.en?.trim() || it.en.trim() === p.text.trim() || KEEP_ORIGINAL.test(it.from || '')) continue;
+    out.set(p.id, { text: it.en.trim(), from: it.from || '' });
   }
   return out;
 }
