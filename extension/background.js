@@ -1,7 +1,7 @@
 import { CACHE_KEYS } from './lib/store.js';
 import { run, ALARMS, FEED_MATCHES, setCrawlState } from './background/common.js';
 import { guardTab, guardFeedTabs, refreshFeedRules, openPost, forgetTab, openLogin, finishLogins, expireLoginTabs, platformForCookie, signInStatus, signOut } from './background/access.js';
-import { rollover, scheduleReset, syncSiteRules, trackUsage, refreshTabTitle, forgetTabTitle } from './background/limits.js';
+import { rollover, scheduleReset, syncSiteRules, trackUsage, refreshTabTitle } from './background/limits.js';
 import { toggleUnblock, syncUnblockFocus, checkUnblock, unblockStatusFor } from './background/unblock.js';
 import { heartbeat, uninstallCode } from './background/helper.js';
 import { checkUpdate, reloadIfUpdated } from './background/updates.js';
@@ -112,17 +112,12 @@ chrome.alarms.onAlarm.addListener(a => {
 });
 
 chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
-  if (info.url) {
-    guardTab(tabId, info.url);
-    ready.then(() => refreshTabTitle(tab));
-  }
+  if (info.url) guardTab(tabId, info.url);
+  if (info.url || info.status === 'complete') ready.then(() => refreshTabTitle(tab));
   if (info.url || 'audible' in info) ready.then(syncUnblockFocus);
 });
 
-chrome.tabs.onRemoved.addListener(tabId => {
-  forgetTabTitle(tabId);
-  forgetTab(tabId);
-});
+chrome.tabs.onRemoved.addListener(forgetTab);
 
 chrome.tabs.onActivated.addListener(() => ready.then(syncUnblockFocus));
 chrome.windows.onFocusChanged.addListener(() => ready.then(syncUnblockFocus));

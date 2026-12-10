@@ -1,11 +1,10 @@
 import { dayKey, nextReset, usageTitle } from '../lib/time.js';
 import { hostOf, siteForHost } from '../lib/sites.js';
 import { getSettings, saveSettings, getUsage, saveUsage } from '../lib/store.js';
-import { applySiteRules, blockedUrl } from '../lib/rules.js';
+import { BLOCKED_PAGE, applySiteRules, blockedUrl } from '../lib/rules.js';
 import { ALARMS, getSession, focusedTab } from './common.js';
 
 const TICK_CAP_S = 45;
-const shownTitles = new Map();
 
 const isOver = (site, usage) => (usage.seconds[site.id] || 0) >= site.limitMinutes * 60;
 
@@ -42,24 +41,25 @@ export async function syncSiteRules() {
   }
 }
 
-// showUsage — per-tab icon hover text for the site in that tab
+// tabHost — the blocked page counts as the site it blocked
+function tabHost(url = '') {
+  if (!url.startsWith(chrome.runtime.getURL(BLOCKED_PAGE))) return hostOf(url);
+  return new URL(url).searchParams.get('d') || '';
+}
+
+// showUsage — per-tab icon hover text for the site in that tab; Chrome clears it on navigation, so it's set every time
 async function showUsage(settings, usage, tabs) {
   for (const t of tabs ?? await chrome.tabs.query({})) {
-    const site = siteForHost(hostOf(t.url), settings.sites);
+    const site = siteForHost(tabHost(t.url), settings.sites);
     const title = usageTitle(site, site ? usage.seconds[site.id] || 0 : 0);
-    if (shownTitles.get(t.id) === title) continue;
-    shownTitles.set(t.id, title);
     chrome.action.setTitle({ tabId: t.id, title }).catch(() => {});
   }
 }
 
 export async function refreshTabTitle(tab) {
-  shownTitles.delete(tab.id);
   const [settings, usage] = await Promise.all([getSettings(), getUsage()]);
   await showUsage(settings, usage, [tab]);
 }
-
-export const forgetTabTitle = tabId => shownTitles.delete(tabId);
 
 // trackUsage — counts the focused active tab while the user is active, and audible tabs
 export async function trackUsage() {
