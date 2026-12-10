@@ -256,7 +256,8 @@ function threadsMedia(o) {
     const vid = node.video_versions?.[0]?.url || null;
     if ((img || vid) && !node.carousel_media?.length && !seen.has(img || vid)) {
       seen.add(img || vid);
-      out.push({ url: img, video: Boolean(vid), src: vid });
+      const small = node.image_versions2?.candidates?.at(-1)?.url;
+      out.push({ url: img, video: Boolean(vid), src: vid, ...(small && small !== img ? { thumb: small } : {}) });
     }
     for (const k in node) if (k !== 'image_versions2' && k !== 'video_versions') visit(node[k], k);
   };
@@ -297,4 +298,12 @@ function normalizeThread(o) {
     quoted: isThreadsPost(qp) ? { author: threadsAuthor(qp.user), text: threadsText(qp) } : null,
     thread: self?.self_thread_length > 1 ? { index: self.post_position_in_self_thread || 1, total: self.self_thread_length } : null,
   };
+}
+
+// contentKey — same text, or the same media when there's little text, counts as the same post across ids
+export function contentKey(p) {
+  const text = String(p.text || '').toLowerCase().replace(/https?:\/\/\S+/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+  if (text.length >= 30) return `k:${p.platform}:${text.slice(0, 160)}`;
+  const media = p.media?.[0]?.url;
+  return media ? `k:${p.platform}:m:${String(media).replace(/[?#].*$/, '')}` : null;
 }

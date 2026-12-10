@@ -112,6 +112,17 @@ Removing Device Lock doesn't remove the extension; it keeps blocking inside the 
 | **Timer** | Starts, pauses or resumes your 15 minutes on X and Threads that are outside the processed posts (eg. Notification, Saved, Message, Your custom feed, etc). It's grey while you wait for the next 6-hour window. |
 
 
+## Updating
+
+The extension checks GitHub once a day. When there's a new version, the side panel shows **Update available** at the top.
+
+1. Click **Update now**. This copies the update command.
+2. Open the **Terminal** app (press ⌘ + Space, type `Terminal`, press Enter).
+3. Paste the command (⌘ + V) and press Enter.
+4. When it says **Done**, the extension restarts by itself. Click its icon to open the side panel again.
+
+The update replaces the files in your Socmed Snip & Block folder and keeps your settings, posts and blocked sites. If Terminal says it couldn't find the folder, type `cd ` (with a space after it), drag the Socmed Snip & Block folder into the Terminal window, press Enter, and paste the command again.
+
 ## If something goes wrong
 
 - **A run fails or looks wrong:** open **Settings → Last Run Log**, click **Copy**, and include it when you ask for help. It contains no posts and no keys.
@@ -127,6 +138,14 @@ Removing Device Lock doesn't remove the extension; it keeps blocking inside the 
 - Reading feeds automatically is against X's terms of service. Running it only a couple of times a day keeps the risk low, but not zero.
 
 ## For developers
+
+If you cloned the repo with git, update with:
+
+```bash
+git pull
+```
+
+Then click the reload icon on Socmed Snip & Block in `brave://extensions` (or `chrome://extensions`). The **Update now** command skips folders that are git checkouts, so it never overwrites your changes.
 
 Run the tests with:
 

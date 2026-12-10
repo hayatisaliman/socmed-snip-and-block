@@ -2,8 +2,10 @@ import { dayKey, nextReset, fmtClock } from './lib/time.js';
 import { FEED_DOMAINS, hostOf, hostMatches, isFeedHost, isFeedHome, isViewerAllowed, siteForHost } from './lib/sites.js';
 import { MAX_RUNS, UNBLOCK_MS, UNBLOCK_GAP_MS, CACHE_KEYS, getSettings, saveSettings, getUsage, saveUsage, getUnblock, unblockState, unblockOpen } from './lib/store.js';
 import { applyFeedRules, applySiteRules, blockedUrl } from './lib/rules.js';
-import { parsePayload, mediaKeyPaths } from './lib/parse.js';
+import { parsePayload, mediaKeyPaths, contentKey } from './lib/parse.js';
 import { curate, translatePosts, LIMIT_COOLDOWN_MS } from './lib/gemini.js';
+import { HASH_W, HASH_H, dHash, usableHash, sameImage, hashUrl } from './lib/dedupe.js';
+import { REMOTE_MANIFEST, UPDATE_EVERY_MS, isNewer } from './lib/update.js';
 
 const NATIVE_HOST = 'com.socmedblocker.helper';
 const PLATFORMS = [
@@ -22,6 +24,8 @@ const PLATFORM_MAX_MS = 4 * 60000;
 const MIN_POSTS = 10;
 const READ_KEEP = 400;
 const SEEN_SEND = 200;
+const STORIES_KEEP = 150;
+const STORIES_SEND = 80;
 const TICK_CAP_S = 45;
 const RETRY_WAIT_MS = 60000;
 const MAX_AUTO_RETRIES = 15;
@@ -170,7 +174,29 @@ async function uninstallCode() {
   return { code: r.code, expires: r.expires * 1000 };
 }
 
+// checkUpdate — once a day, compares the version on GitHub with this one
+async function checkUpdate(force = false) {
+  const { update } = await chrome.storage.local.get('update');
+  if (!force && update?.checkedAt > Date.now() - UPDATE_EVERY_MS) return;
+  try {
+    const res = await fetch(REMOTE_MANIFEST, { credentials: 'omit', cache: 'no-store', signal: AbortSignal.timeout(15000) });
+    if (!res.ok) return;
+    const { version } = await res.json();
+    await chrome.storage.local.set({ update: { latest: version, checkedAt: Date.now() } });
+  } catch {}
+}
+
+// reloadIfUpdated — the folder on disk has a newer version than the one running
+async function reloadIfUpdated() {
+  if (crawl || busy) return false;
+  const disk = await fetch(chrome.runtime.getURL('manifest.json'), { cache: 'no-store' }).then(r => r.json()).catch(() => null);
+  if (!isNewer(disk?.version, chrome.runtime.getManifest().version)) return false;
+  setTimeout(() => chrome.runtime.reload(), 300);
+  return true;
+}
+
 async function tick() {
+  if (await reloadIfUpdated()) return;
   await rollover();
   await expireLoginTabs();
   await checkUnblock();
@@ -384,9 +410,12 @@ async function startCrawl() {
   const usage = await rollover();
   if (usage.runs >= MAX_RUNS) throw new Error('No runs left today.');
   chrome.alarms.clear('auto-retry');
-  const { readIds = [], rawPosts } = await chrome.storage.local.get(['readIds', 'rawPosts']);
+  const { readIds = [], readKeys = [], rawPosts } = await chrome.storage.local.get(['readIds', 'readKeys', 'rawPosts']);
+  const lastPosts = rawPosts?.posts || [];
   crawl = {
-    readBefore: new Set([...readIds, ...(rawPosts?.posts || []).map(p => p.id)]),
+    readBefore: new Set([...readIds, ...lastPosts.map(p => p.id)]),
+    keysBefore: new Set([...readKeys, ...lastPosts.map(contentKey).filter(Boolean)]),
+    keys: new Set(),
     repeats: { x: 0, threads: 0 },
     posts: new Map(),
     counts: { x: 0, threads: 0 },
@@ -433,8 +462,9 @@ async function runCrawl() {
     note('Cancelled');
     return setCrawlState({ status: 'idle' });
   }
-  const posts = [...crawl.posts.values()];
   note(`Crawl finished: X ${crawl.counts.x}, Threads ${crawl.counts.threads}`);
+  const { posts, hashes } = await dropMediaRepeats([...crawl.posts.values()]);
+  for (const p of ['x', 'threads']) crawl.counts[p] = posts.filter(post => post.platform === p).length;
   if (posts.length < MIN_POSTS) {
     return setCrawlState({
       status: 'error',
@@ -445,12 +475,59 @@ async function runCrawl() {
   const usage = await getUsage();
   usage.runs += 1;
   await saveUsage(usage);
-  const { readIds = [] } = await chrome.storage.local.get('readIds');
+  const { readIds = [], readKeys = [], readHashes = [] } = await chrome.storage.local.get(['readIds', 'readKeys', 'readHashes']);
   await chrome.storage.local.set({
+    readHashes: [...new Set([...hashes, ...readHashes])].slice(0, READ_KEEP),
     rawPosts: { posts, counts: { ...crawl.counts }, crawledAt: Date.now() },
     readIds: [...new Set([...posts.map(p => p.id), ...readIds])].slice(0, READ_KEEP),
+    readKeys: [...new Set([...posts.map(contentKey).filter(Boolean), ...readKeys])].slice(0, READ_KEEP),
   });
   await summarize();
+}
+
+// imageHash — fingerprint of a small copy of the image; null when it can't be loaded
+async function imageHash(url) {
+  try {
+    const res = await fetch(url, { credentials: 'omit', signal: AbortSignal.timeout(8000) });
+    if (!res.ok) return null;
+    const bmp = await createImageBitmap(await res.blob(), { resizeWidth: HASH_W, resizeHeight: HASH_H, resizeQuality: 'high' });
+    const ctx = new OffscreenCanvas(HASH_W, HASH_H).getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(bmp, 0, 0);
+    bmp.close();
+    const d = ctx.getImageData(0, 0, HASH_W, HASH_H).data;
+    const gray = [];
+    for (let i = 0; i < d.length; i += 4) gray.push(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
+    const h = dHash(gray);
+    return usableHash(h) ? h : null;
+  } catch {
+    return null;
+  }
+}
+
+// dropMediaRepeats — same picture or video frame as an earlier post, from any account, this run or before
+async function dropMediaRepeats(posts) {
+  const { readHashes = [] } = await chrome.storage.local.get('readHashes');
+  const todo = posts.filter(p => hashUrl(p));
+  let next = 0;
+  await Promise.all(Array.from({ length: 6 }, async () => {
+    while (next < todo.length) {
+      const p = todo[next++];
+      p.mediaHash = await imageHash(hashUrl(p));
+    }
+  }));
+  const kept = [];
+  const hashes = [];
+  let before = 0;
+  let copies = 0;
+  for (const p of posts) {
+    const h = p.mediaHash;
+    if (h && readHashes.some(r => sameImage(h, r))) { before += 1; continue; }
+    if (h && hashes.some(r => sameImage(h, r))) { copies += 1; continue; }
+    if (h) hashes.push(h);
+    kept.push(p);
+  }
+  note(`Images: checked ${todo.filter(p => p.mediaHash).length} of ${todo.length}; skipped ${before} seen in an earlier run, ${copies} repeated in this run`);
+  return { posts: kept, hashes };
 }
 
 function liveState() {
@@ -523,8 +600,10 @@ function handlePayload(msg, sender) {
     }
   }
   let repeats = 0;
+  let copies = 0;
   for (const post of parsed) {
-    if (crawl.readBefore.has(post.id)) {
+    const key = contentKey(post);
+    if (crawl.readBefore.has(post.id) || (key && crawl.keysBefore.has(key))) {
       repeats += 1;
       continue;
     }
@@ -533,14 +612,19 @@ function handlePayload(msg, sender) {
       if (post.thread && !seen.thread) seen.thread = post.thread;
       continue;
     }
+    if (key && crawl.keys.has(key)) {
+      copies += 1;
+      continue;
+    }
+    if (key) crawl.keys.add(key);
     crawl.posts.set(post.id, post);
     crawl.counts[platform] += 1;
     added += 1;
   }
   crawl.repeats[platform] += repeats;
-  const skipped = repeats ? `, skipped ${repeats} read in an earlier run` : '';
+  const skipped = (repeats ? `, skipped ${repeats} read in an earlier run` : '') + (copies ? `, ${copies} copies of posts already read` : '');
   if (!added) {
-    if (repeats) note(`${LABEL[platform]}: no new posts${skipped}`);
+    if (repeats || copies) note(`${LABEL[platform]}: no new posts${skipped}`);
     return;
   }
   note(`${LABEL[platform]}: +${added} posts (${crawl.counts[platform]})${skipped}`);
@@ -565,6 +649,13 @@ async function translateItems(items, settings, model, signal) {
   }
 }
 
+// storyText — what a group is about, short, for Gemini to compare with later runs
+const storyText = it => {
+  const p = it.post;
+  const t = [p.article?.title, p.text, p.quoted?.text].filter(Boolean).join(' — ').replace(/https?:\/\/\S+/g, '').replace(/\s+/g, ' ').trim();
+  return t.length >= 15 ? t.slice(0, 140) : null;
+};
+
 const retryable = e => e?.status === 429 || e?.status === 0 || e?.status >= 500;
 
 async function summarize(autoTries = 0) {
@@ -574,7 +665,8 @@ async function summarize(autoTries = 0) {
   try {
     const settings = await getSettings();
     note(`Sending to Gemini, model ${settings.model}`);
-    const { goodModel, goneModels = [], limitedModels = {} } = await chrome.storage.local.get(['goodModel', 'goneModels', 'limitedModels']);
+    const { goodModel, goneModels = [], limitedModels = {}, readStories = [] } = await chrome.storage.local.get(['goodModel', 'goneModels', 'limitedModels', 'readStories']);
+    const read = readStories.slice(0, STORIES_SEND);
     const gone = new Set(goneModels);
     const limited = Object.fromEntries(Object.entries(limitedModels).filter(([, until]) => until > Date.now()));
     const onLimited = m => { limited[m] = Date.now() + LIMIT_COOLDOWN_MS; };
@@ -586,7 +678,7 @@ async function summarize(autoTries = 0) {
       const t0 = Date.now();
       const secs = () => ((Date.now() - t0) / 1000).toFixed(1);
       try {
-        const r = await curate(posts, settings, { signal: abort.signal, prefer: goodModel, avoid: goneModels, onGone: m => gone.add(m), limited, onLimited, onRetry: msg => note(`Gemini ${LABEL[platform]}: ${msg}`) });
+        const r = await curate(posts, settings, { signal: abort.signal, prefer: goodModel, avoid: goneModels, onGone: m => gone.add(m), limited, onLimited, read, onRetry: msg => note(`Gemini ${LABEL[platform]}: ${msg}`) });
         note(`Gemini ${LABEL[platform]}: ${posts.length} posts → ${r.items.length} groups (${r.unsorted} left unsorted) in ${secs()}s, model ${r.model}${r.retried ? ', changed thinking setting' : ''}`);
         return r;
       } catch (e) {
@@ -601,12 +693,17 @@ async function summarize(autoTries = 0) {
       if (gone.size > goneModels.length) await chrome.storage.local.set({ goneModels: [...gone] });
       await chrome.storage.local.set({ limitedModels: limited });
     });
-    const items = results.flatMap(r => r.items);
+    const all = results.flatMap(r => r.items);
+    const items = all.filter(it => !it.old);
+    const hidden = { x: 0, threads: 0 };
+    for (const it of all) if (it.old) hidden[it.post.platform] += 1;
+    if (read.length) note(`Gemini: hid stories already read in earlier runs: X ${hidden.x}, Threads ${hidden.threads}`);
     const used = results.find(r => r.items.length)?.model;
     await translateItems(items, settings, used, abort.signal);
     if (used) await chrome.storage.local.set({ goodModel: used });
     await chrome.storage.local.set({
-      digest: { createdAt: Date.now(), crawledAt: rawPosts.crawledAt, counts: rawPosts.counts, total: rawPosts.posts.length, items },
+      digest: { createdAt: Date.now(), crawledAt: rawPosts.crawledAt, counts: rawPosts.counts, total: rawPosts.posts.length, items, hidden },
+      readStories: [...new Set([...items.map(storyText).filter(Boolean), ...readStories])].slice(0, STORIES_KEEP),
     });
     await setCrawlState({ status: 'idle', doneAt: Date.now(), topics: items.length, total: rawPosts.posts.length });
   } catch (e) {
@@ -694,6 +791,7 @@ async function handle(msg, sender) {
       return;
     case 'helper:check': return heartbeat();
     case 'helper:code': return uninstallCode();
+    case 'update:reload': return { reloading: await reloadIfUpdated() };
   }
 }
 
@@ -714,6 +812,8 @@ async function init() {
   await syncSiteRules();
   for (const t of await chrome.tabs.query({ url: FEED_MATCHES })) guardTab(t.id, t.url);
   await reattachRelay();
+  if (!(await chrome.alarms.get('update-check'))) chrome.alarms.create('update-check', { periodInMinutes: 60 });
+  checkUpdate();
 }
 
 // reattachRelay — tabs open before a reload keep a dead copy of relay.js; give them a live one
@@ -739,6 +839,7 @@ chrome.alarms.onAlarm.addListener(a => {
   if (a.name === 'reset') ready.then(rollover);
   if (a.name === 'unblock-end') ready.then(checkUnblock);
   if (a.name === 'auto-retry') ready.then(autoRetry);
+  if (a.name === 'update-check') ready.then(() => checkUpdate());
 });
 
 chrome.tabs.onUpdated.addListener((tabId, info) => {

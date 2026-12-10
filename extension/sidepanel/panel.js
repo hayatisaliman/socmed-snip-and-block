@@ -4,6 +4,7 @@ import { MAX_RUNS, CACHE_KEYS, getSettings, saveSettings, getUsage, getUnblock, 
 import { h, postCard } from './cards.js';
 import { listModels, isModelId, isTextModel } from '../lib/gemini.js';
 import { QUIZ_LENGTH, makeQuestion } from '../lib/quiz.js';
+import { UPDATE_CMD, isNewer } from '../lib/update.js';
 
 const $ = id => document.getElementById(id);
 const send = msg => chrome.runtime.sendMessage(msg);
@@ -177,7 +178,7 @@ function renderDigest(digest) {
     b.querySelector('.count').textContent = all.length ? String(byPlatform[b.dataset.platform]) : '';
   }
   $('digest-meta').textContent = all.length
-    ? `Updated ${fmtClock(digest.createdAt)} · ${byPlatform[platform]} ${PLATFORM_LABEL[platform]} posts in ${all.filter(it => it.post.platform === platform).length} groups`
+    ? `Updated ${fmtClock(digest.createdAt)} · ${byPlatform[platform]} ${PLATFORM_LABEL[platform]} posts in ${all.filter(it => it.post.platform === platform).length} groups${digest.hidden?.[platform] ? ` · ${digest.hidden[platform]} already read, hidden` : ''}`
     : '';
 
   const items = all.filter(it => it.post.platform === platform);
@@ -569,6 +570,45 @@ async function renderUninstall() {
   ));
 }
 
+// renderUpdate — banner when GitHub has a newer version; Update now copies the Terminal command
+let updateOpen = false;
+let updatePoll = null;
+
+async function renderUpdate() {
+  const { update } = await chrome.storage.local.get('update');
+  const current = chrome.runtime.getManifest().version;
+  const box = $('update');
+  if (!isNewer(update?.latest, current)) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const steps = updateOpen ? h('div', { class: 'stack' },
+    h('ol', {},
+      h('li', {}, 'Open the Terminal app (press ⌘ + Space, type Terminal, press Enter).'),
+      h('li', {}, 'Paste the command (⌘ + V) and press Enter.'),
+      h('li', {}, 'When it says Done, the extension restarts by itself. Click its icon to open the side panel again.'),
+    ),
+    h('div', { class: 'cmd' }, h('code', {}, UPDATE_CMD), copyButton(UPDATE_CMD)),
+  ) : null;
+  box.replaceChildren(
+    h('div', { class: 'line' },
+      h('span', { class: 'grow' }, `Update available: ${update.latest} (you have ${current})`),
+      updateOpen ? null : h('button', { class: 'btn sm primary', onclick: startUpdate }, 'Update now'),
+    ),
+    steps,
+  );
+}
+
+async function startUpdate() {
+  await navigator.clipboard.writeText(UPDATE_CMD).catch(() => {});
+  updateOpen = true;
+  await renderUpdate();
+  flash($('update').querySelector('.cmd .btn'), 'Copied');
+  clearInterval(updatePoll);
+  updatePoll = setInterval(() => send({ type: 'update:reload' }).catch(() => {}), 3000);
+}
+
 async function renderCache() {
   const bytes = await chrome.storage.local.getBytesInUse(CACHE_KEYS);
   const size = bytes > 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`;
@@ -601,6 +641,7 @@ function renderAll() {
   renderSites();
   renderHelper();
   renderCache();
+  renderUpdate();
 }
 
 chrome.storage.onChanged.addListener((changes, area) => {
@@ -611,6 +652,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (changes.digest || changes.rawPosts || changes.readIds) renderCache();
   if (changes.lastRun) renderRunLog();
   if (changes.unblock) renderUnblock();
+  if (changes.update) renderUpdate();
 });
 
 setPlatform(platform);

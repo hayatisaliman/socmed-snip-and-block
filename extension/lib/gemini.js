@@ -10,6 +10,10 @@ Opinion: a person sharing their own view, take or experience (in Malay or Englis
 4. score 1-100: how interesting the group is. For Opinion, posts in Malay (Bahasa Melayu, including casual Malaysian slang) and posts with many likes and replies score higher.
 Every input id must appear exactly once, as a lead or in similar. No other text.`;
 
+const READ_RULE = `
+The input is an object: posts holds the posts; read holds short texts of stories the person already read in earlier runs.
+5. old: true only when the group reports the same specific story, event, release or announcement as an item in read, even if worded differently. Same topic, person or theme with new information is not old. If unsure, false.`;
+
 const SCHEMA = {
   type: 'OBJECT',
   properties: {
@@ -22,6 +26,7 @@ const SCHEMA = {
           score: { type: 'INTEGER' },
           lead: { type: 'STRING' },
           similar: { type: 'ARRAY', items: { type: 'STRING' } },
+          old: { type: 'BOOLEAN' },
         },
         required: ['category', 'score', 'lead', 'similar'],
       },
@@ -48,13 +53,14 @@ export function thinkingConfig(model) {
   return null;
 }
 
-export function buildRequest(posts, model = '') {
+export function buildRequest(posts, model = '', read = []) {
   const generationConfig = { responseMimeType: 'application/json', responseSchema: SCHEMA, temperature: 0.2 };
   const thinking = thinkingConfig(model);
   if (thinking) generationConfig.thinkingConfig = thinking;
+  const compact = compactPosts(posts);
   return {
-    systemInstruction: { parts: [{ text: SYSTEM + '\nPost fields: src X or T(hreads), h hours old, q quoted text, eng likes/reposts/replies/views.' }] },
-    contents: [{ role: 'user', parts: [{ text: JSON.stringify(compactPosts(posts)) }] }],
+    systemInstruction: { parts: [{ text: SYSTEM + (read.length ? READ_RULE : '') + '\nPost fields: src X or T(hreads), h hours old, q quoted text, eng likes/reposts/replies/views.' }] },
+    contents: [{ role: 'user', parts: [{ text: JSON.stringify(read.length ? { posts: compact, read } : compact) }] }],
     generationConfig,
   };
 }
@@ -69,7 +75,7 @@ export function toDigestItems(groups, posts) {
     if (!ids.length) continue;
     ids.forEach(id => used.add(id));
     const category = CATEGORIES.find(c => c.toLowerCase() === String(g.category || '').trim().toLowerCase()) || 'Other';
-    items.push({ category, score: Number(g.score) || 0, post: byId.get(ids[0]), similar: ids.slice(1).map(id => byId.get(id)) });
+    items.push({ category, score: Number(g.score) || 0, post: byId.get(ids[0]), similar: ids.slice(1).map(id => byId.get(id)), ...(g.old === true ? { old: true } : {}) });
   }
   for (const post of rankByEngagement(posts.filter((_, i) => !used.has(`p${i + 1}`)))) {
     items.push({ category: 'Other', score: 0, post, similar: [], unsorted: true });
@@ -156,9 +162,9 @@ export async function pickModel(apiKey) {
   return (await modelCandidates(apiKey))[0];
 }
 
-async function generate(posts, apiKey, model, signal) {
+async function generate(posts, apiKey, model, signal, read) {
   const path = `models/${model}:generateContent`;
-  const req = buildRequest(posts, model);
+  const req = buildRequest(posts, model, read);
   const thinking = req.generationConfig.thinkingConfig;
   const fallbacks = thinking?.thinkingLevel === 'minimal' ? [{ thinkingLevel: 'low' }, null] : thinking ? [null] : [];
   for (let i = 0; ; i++) {
@@ -193,7 +199,7 @@ function quotaError(now = Date.now()) {
 const switchable = e => e.status === 404 || e.status === 429 || e.status === 0 || e.status >= 500 || (e.status === 400 && /model/i.test(e.message));
 
 // curate — a chosen model is used as is; Auto switches models, skipping retired and rate-limited ones
-export async function curate(posts, { apiKey, model }, { signal, onRetry, prefer, avoid = [], onGone, limited = {}, onLimited } = {}) {
+export async function curate(posts, { apiKey, model }, { signal, onRetry, prefer, avoid = [], onGone, limited = {}, onLimited, read = [] } = {}) {
   const fixed = isModelId(model);
   const now = Date.now();
   const resting = new Set(Object.keys(limited).filter(m => limited[m] > now));
@@ -214,7 +220,7 @@ export async function curate(posts, { apiKey, model }, { signal, onRetry, prefer
   while (!result) {
     tried.add(usedModel);
     try {
-      result = await generate(posts, apiKey, usedModel, signal);
+      result = await generate(posts, apiKey, usedModel, signal, read);
     } catch (e) {
       if (e.status === 404) {
         gone.add(usedModel);

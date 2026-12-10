@@ -4,6 +4,7 @@ import { dayKey, nextReset, fmtDuration } from '../extension/lib/time.js';
 import { normalizeDomain, siteForHost, isViewerAllowed, isFeedHost } from '../extension/lib/sites.js';
 import { parseX, parseThreads } from '../extension/lib/parse.js';
 import { toDigestItems, compactPosts, buildRequest, thinkingConfig, rankByEngagement } from '../extension/lib/gemini.js';
+import { isNewer } from '../extension/lib/update.js';
 
 const at = (y, mo, d, h, mi = 0) => new Date(y, mo - 1, d, h, mi).getTime();
 
@@ -174,7 +175,7 @@ test('every post is organized exactly once, invalid and duplicate ids dropped', 
   assert.doesNotMatch(text, /best|EXACTLY|{MAX}/);
   assert.equal(req.generationConfig.responseMimeType, 'application/json');
   assert.deepEqual(req.generationConfig.thinkingConfig, { thinkingBudget: 0 });
-  assert.deepEqual(Object.keys(req.generationConfig.responseSchema.properties.groups.items.properties), ['category', 'score', 'lead', 'similar']);
+  assert.deepEqual(Object.keys(req.generationConfig.responseSchema.properties.groups.items.properties), ['category', 'score', 'lead', 'similar', 'old']);
   assert.deepEqual(thinkingConfig('gemini-3-flash-preview'), { thinkingLevel: 'minimal' });
   assert.equal(thinkingConfig('gemini-2.0-flash'), null);
 });
@@ -379,4 +380,58 @@ test('Auto skips retired and rate-limited models and says the quota is used up',
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test('contentKey matches the same post under a new id, not short or different posts', async () => {
+  const { contentKey } = await import('../extension/lib/parse.js');
+  const a = { platform: 'x', text: 'Breaking: the new phone launches next week with a bigger battery https://t.co/abc', media: [] };
+  const b = { platform: 'x', text: 'breaking — The new phone launches next week, with a bigger battery! https://t.co/xyz', media: [] };
+  assert.equal(contentKey(a), contentKey(b));
+  assert.notEqual(contentKey(a), contentKey({ ...a, platform: 'threads' }));
+  assert.equal(contentKey({ platform: 'x', text: 'gm', media: [] }), null);
+  const v = { platform: 'x', text: 'lol', media: [{ url: 'https://pbs.twimg.com/media/ABC.jpg?name=small' }] };
+  assert.equal(contentKey(v), contentKey({ ...v, text: 'wow', media: [{ url: 'https://pbs.twimg.com/media/ABC.jpg' }] }));
+  assert.notEqual(contentKey(a), contentKey({ ...a, text: 'Something else entirely, about a different topic today' }));
+});
+
+test('image fingerprints match near-identical pictures and ignore blank ones', async () => {
+  const { dHash, hamming, usableHash, sameImage, hashUrl } = await import('../extension/lib/dedupe.js');
+  const img = Array.from({ length: 72 }, (_, i) => (i * 37) % 255);
+  const brighter = img.map(v => Math.min(255, v + 3));
+  const other = Array.from({ length: 72 }, (_, i) => (i * 91 + 13) % 251);
+  const a = dHash(img);
+  assert.equal(a.length, 16);
+  assert.ok(usableHash(a));
+  assert.ok(sameImage(a, dHash(brighter)));
+  assert.ok(!sameImage(a, dHash(other)));
+  assert.equal(hamming(a, a), 0);
+  assert.ok(!usableHash(dHash(new Array(72).fill(200))));
+  assert.equal(hashUrl({ media: [{ url: 'https://pbs.twimg.com/media/AbC.jpg?name=large' }] }), 'https://pbs.twimg.com/media/AbC.jpg?name=small');
+  assert.equal(hashUrl({ media: [{ url: 'https://cdn.example/big.jpg', thumb: 'https://cdn.example/small.jpg' }] }), 'https://cdn.example/small.jpg');
+  assert.equal(hashUrl({ media: [] }), null);
+});
+
+test('Gemini gets earlier stories and can mark a group old', async () => {
+  const { buildRequest, toDigestItems } = await import('../extension/lib/gemini.js');
+  const posts = [{ id: 'a', platform: 'x', text: 'hi', metrics: { likes: 0, reposts: 0, replies: 0, views: 0 }, author: {}, media: [] }];
+  const plain = buildRequest(posts, 'gemini-9-flash');
+  assert.ok(Array.isArray(JSON.parse(plain.contents[0].parts[0].text)));
+  assert.doesNotMatch(plain.systemInstruction.parts[0].text, /old:/);
+  const withRead = buildRequest(posts, 'gemini-9-flash', ['Phone launch next week']);
+  assert.deepEqual(JSON.parse(withRead.contents[0].parts[0].text).read, ['Phone launch next week']);
+  assert.match(withRead.systemInstruction.parts[0].text, /old: true only when/);
+  const items = toDigestItems([{ category: 'Tech', score: 5, lead: 'p1', similar: [], old: true }], posts);
+  assert.equal(items[0].old, true);
+  assert.equal(toDigestItems([{ category: 'Tech', score: 5, lead: 'p1', similar: [], old: false }], posts)[0].old, undefined);
+});
+
+test('isNewer compares versions by number', () => {
+  assert.equal(isNewer('0.3.0', '0.2.0'), true);
+  assert.equal(isNewer('0.10.0', '0.9.0'), true);
+  assert.equal(isNewer('0.2.1', '0.2'), true);
+  assert.equal(isNewer('0.2.0', '0.2.0'), false);
+  assert.equal(isNewer('0.2', '0.2.0'), false);
+  assert.equal(isNewer('0.1.9', '0.2.0'), false);
+  assert.equal(isNewer(undefined, '0.2.0'), false);
+  assert.equal(isNewer('abc', '0.2.0'), false);
 });

@@ -194,6 +194,12 @@ body:not(.in-settings) .muted { color: var(--ps); }
   color: var(--pf);
 }
 .status.error { border-color: var(--danger); }
+
+.update { border: 1px solid var(--accent); border-radius: 12px; padding: 12px; margin-bottom: 12px; background: var(--card); color: var(--text); }
+.update .line { display: flex; align-items: center; gap: 10px; }
+.update .grow { flex: 1; font-weight: 600; }
+.update .stack { margin-top: 10px; gap: 8px; }
+.update ol { margin: 0; padding-left: 18px; font-size: 12px; color: var(--muted); line-height: 1.5; }
 .status .body { flex: 1; }
 .status p { margin: 0 0 6px; }
 .status-actions { display: flex; justify-content: flex-end; }
