@@ -610,11 +610,13 @@ async function handle(msg, sender) {
     case 'open:login': return openLogin(msg.platform);
     case 'unblock:toggle': return toggleUnblock();
     case 'unblock:state': {
-      const st = unblockState(await getUnblock());
+      const u = await getUnblock();
+      const st = unblockState(u);
       const s = await session();
       const id = sender.tab?.id;
-      const exempt = (crawl && id === s.crawlTab) || activeLoginTabs(s).includes(id) || (s.viewerTabs.includes(id) && isViewerAllowed(msg.url || ''));
-      return { ...st, cover: !exempt && st.status !== 'running' };
+      const exempt = Boolean((crawl && id === s.crawlTab) || activeLoginTabs(s).includes(id) || (s.viewerTabs.includes(id) && isViewerAllowed(msg.url || '')));
+      const endsAt = st.status === 'running' ? u.runningSince + UNBLOCK_MS - u.usedMs : 0;
+      return { ...st, endsAt, exempt, cover: !exempt && st.status !== 'running' };
     }
     case 'signout': return signOut(msg.platform);
     case 'signin:status': return signInStatus();

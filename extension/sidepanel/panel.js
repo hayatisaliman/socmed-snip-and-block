@@ -82,8 +82,14 @@ function renderRun(state, runsLeft) {
 }
 
 // renderUnblock — timer button: start, pause, resume; grey during the 6-hour gap
+let unblockSeq = 0;
+let unblockTick = null;
 async function renderUnblock() {
+  const seq = ++unblockSeq;
   const st = unblockState(await getUnblock());
+  if (seq !== unblockSeq) return;
+  clearTimeout(unblockTick);
+  unblockTick = setTimeout(renderUnblock, st.status === 'running' ? (st.leftMs % 1000) + 20 : 1000);
   const btn = $('unblock');
   btn.className = `timer-btn ${st.status}`;
   btn.disabled = st.status === 'cooldown';
@@ -102,7 +108,7 @@ async function renderUnblock() {
 const mmss = ms => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
 
 $('unblock').onclick = () => call({ type: 'unblock:toggle' }).catch(e => alert(e.message)).finally(renderUnblock);
-setInterval(renderUnblock, 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) renderUnblock(); });
 
 function renderStatus(state, hasRaw) {
   const box = $('status');

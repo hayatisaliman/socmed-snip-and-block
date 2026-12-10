@@ -69,13 +69,21 @@
   let shade = null;
   let shadeTick = null;
   let expiryTimer = null;
+  let edge = null;
+  let edgeTick = null;
+  let syncSeq = 0;
+  let awayGraceUntil = 0;
 
   const mmss = ms => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
   const clock = t => new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const TIMER_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13.5" r="7.5"/><path d="M12 13.5V9.5M9.5 2.8h5M12 2.8V6M18.2 6.6l1.4-1.4"/></svg>';
 
   function watchUnblock() {
     syncShade();
     chrome.storage.onChanged.addListener((changes, area) => { if (area === 'local' && changes.unblock) syncShade(); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) syncShade(); });
+    window.addEventListener('focus', syncShade);
+    window.addEventListener('pageshow', syncShade);
     let href = location.href;
     const urlWatch = setInterval(() => {
       if (!chrome.runtime?.id) { clearInterval(urlWatch); return; }
@@ -83,16 +91,61 @@
     }, 1000);
   }
 
+  // syncShade — latest reply wins, away has an 800ms grace
   async function syncShade() {
+    const seq = ++syncSeq;
     const st = await send({ type: 'unblock:state', url: location.href });
-    if (!st?.status) return;
+    if (seq !== syncSeq || !st?.status) return;
     clearTimeout(expiryTimer);
+    if (st.status !== 'away') awayGraceUntil = 0;
+    if (st.status === 'running' && !st.exempt) showEdge(st.endsAt);
+    else hideEdge();
+    if (st.cover && st.status === 'away' && !shade?.host.isConnected) {
+      awayGraceUntil ||= Date.now() + 800;
+      if (Date.now() < awayGraceUntil) {
+        expiryTimer = setTimeout(syncShade, awayGraceUntil - Date.now() + 20);
+        return;
+      }
+    }
     if (!st.cover) {
       hideShade();
       if (st.status === 'running') expiryTimer = setTimeout(syncShade, st.leftMs + 500);
     } else {
       showShade(st);
     }
+  }
+
+  // showEdge — white blurred fade on the right 20% with a live countdown pill
+  function showEdge(endsAt) {
+    if (!edge) {
+      const host = document.createElement('div');
+      host.style.cssText = 'all:initial;position:fixed;top:0;right:0;bottom:0;width:20vw;z-index:2147483646;pointer-events:none';
+      const root = host.attachShadow({ mode: 'closed' });
+      root.innerHTML = `<style>
+        .fade { position: absolute; inset: 0; background: rgba(255, 255, 255, .55); backdrop-filter: blur(8px); -webkit-mask-image: linear-gradient(to right, transparent, #000); mask-image: linear-gradient(to right, transparent, #000); animation: in .5s ease-out; }
+        .pill { position: absolute; right: 0; top: 50%; transform: translateY(-50%); display: flex; align-items: center; gap: 4px; padding: 7px 10px 7px 11px; border: 0; border-radius: 999px 0 0 999px; background: #fff; color: #16a34a; font: 600 13px/1 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-variant-numeric: tabular-nums; box-shadow: 0 1px 8px rgba(0, 0, 0, .18); cursor: pointer; pointer-events: auto; animation: in .5s ease-out; }
+        .pill svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; }
+        @keyframes in { from { opacity: 0; } }
+      </style><div class="fade"></div><button class="pill" title="Pause" aria-label="Pause">${TIMER_SVG}<span></span></button>`;
+      edge = { host, time: root.querySelector('span') };
+      root.querySelector('button').onclick = () => send({ type: 'unblock:toggle' });
+    }
+    edge.end = endsAt;
+    clearTimeout(edgeTick);
+    const tick = () => {
+      if (!chrome.runtime?.id) { hideEdge(); return; }
+      if (!edge.host.isConnected) document.documentElement.append(edge.host);
+      const left = Math.max(0, edge.end - Date.now());
+      edge.time.textContent = mmss(left);
+      if (left) edgeTick = setTimeout(tick, (left % 1000) + 20);
+    };
+    tick();
+  }
+
+  function hideEdge() {
+    clearTimeout(edgeTick);
+    edgeTick = null;
+    edge?.host.remove();
   }
 
   // showShade — covers the page while the 15-minute window is paused or used up
@@ -112,9 +165,10 @@
       shade.btn.onclick = () => send({ type: 'unblock:toggle' });
     }
     const paused = st.status === 'paused';
-    shade.title.textContent = paused ? 'Paused' : 'Time\'s up';
-    shade.text.textContent = paused
-      ? `${mmss(st.leftMs)} of your 15 minutes left.`
+    const away = st.status === 'away';
+    shade.title.textContent = paused || away ? 'Paused' : 'Time\'s up';
+    shade.text.textContent = paused ? `${mmss(st.leftMs)} of your 15 minutes left.`
+      : away ? `${mmss(st.leftMs)} of your 15 minutes left. Resumes when this tab is in view.`
       : st.until ? `X and Threads are blocked again. Your next 15 minutes start at ${clock(st.until)}.` : 'X and Threads are blocked.';
     shade.btn.hidden = !paused;
     const cover = () => {
