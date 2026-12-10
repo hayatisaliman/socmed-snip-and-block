@@ -12,7 +12,11 @@
 
 Keep up to date on X and Threads news, without the doom scrolling.
 
-Socmed Snip & Block works differently: it gives you a small, fixed number of posts, removes repeated posts from your feed, and blocks the rest. You can also choose sites to block completely, and they stay blocked even if the extension is turned off (with Device Lock).
+Socmed Snip & Block solves three problems: doom scrolling, losing posts when the feed auto-refreshes, and wasting time rereading the same news.
+
+It gives you a small, fixed number of posts, removes repeated posts, sorts them into topics, and blocks the rest of the feed.
+
+You can also choose sites to block completely, and they stay blocked even if the extension is turned off (with Device Lock).
 
 It's a free extension for **Brave** or **Google Chrome** on a **Mac**.
 
