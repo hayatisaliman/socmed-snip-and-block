@@ -259,7 +259,7 @@ body:not(.in-settings) .muted { color: var(--ps); }
 
 .lnk { color: var(--plink); text-decoration: none; }
 a.lnk:hover { text-decoration: underline; }
-.show-more { border: 0; background: none; padding: 0; color: var(--plink); font: inherit; cursor: pointer; }
+.show-more { border: 0; background: none; padding: 0; color: var(--accent); font: inherit; cursor: pointer; }
 .clamp { display: -webkit-box; -webkit-line-clamp: 7; -webkit-box-orient: vertical; overflow: hidden; }
 .clamp-4 { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 
