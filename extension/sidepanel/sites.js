@@ -1,7 +1,7 @@
 import { dayKey, nextReset, fmtDuration, fmtHour } from '../lib/time.js';
 import { FEED_DOMAINS, hostMatches, normalizeDomain } from '../lib/sites.js';
 import { getSettings, saveSettings, getUsage } from '../lib/store.js';
-import { $, h, call, flash, progressBar } from './ui.js';
+import { $, h, call, send, flash, progressBar } from './ui.js';
 
 const MAX_HOURS = 12;
 const MINUTE_STEP = 5;
@@ -68,6 +68,7 @@ export async function renderSites() {
   if (editingSite) return;
   const [settings, usage] = await Promise.all([getSettings(), getUsage()]);
   const today = usage.day === dayKey();
+  if (!today) send({ type: 'limits:check' }).catch(() => {});
   const reset = fmtHour(nextReset());
   $('sites').replaceChildren(...settings.sites.map(site => siteRow(site, today ? usage.seconds[site.id] || 0 : 0, reset)));
 }

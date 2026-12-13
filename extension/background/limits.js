@@ -34,11 +34,22 @@ export async function syncSiteRules() {
   const over = settings.sites.filter(s => isOver(s, usage));
   await showUsage(settings, usage);
   await applySiteRules(over);
-  if (!over.length) return;
   for (const t of await chrome.tabs.query({})) {
+    const freed = limitDomain(t.url);
+    if (freed && !over.some(s => s.domain === freed)) {
+      chrome.tabs.update(t.id, { url: `https://${freed}/` }).catch(() => {});
+      continue;
+    }
     const site = siteForHost(hostOf(t.url), over);
     if (site) chrome.tabs.update(t.id, { url: blockedUrl(`r=limit&d=${encodeURIComponent(site.domain)}`) }).catch(() => {});
   }
+}
+
+// limitDomain — the site a "Time's up" tab is blocking, or null
+function limitDomain(url = '') {
+  if (!url.startsWith(chrome.runtime.getURL(BLOCKED_PAGE))) return null;
+  const q = new URL(url).searchParams;
+  return q.get('r') === 'limit' ? q.get('d') : null;
 }
 
 // tabHost — the blocked page counts as the site it blocked

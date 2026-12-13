@@ -40,6 +40,7 @@ const HANDLERS = {
   'signin:status': () => signInStatus(),
   'cache:clear': () => clearCache(),
   'sites:changed': () => sitesChanged(),
+  'limits:check': async () => { await rollover(); },
   'helper:check': () => heartbeat(true),
   'helper:code': () => uninstallCode(),
   'update:reload': async () => ({ reloading: await reloadIfUpdated() }),

@@ -10,6 +10,10 @@ const resetAt = nextReset();
 const left = fmtDuration((resetAt - Date.now()) / 1000);
 
 if (reason === 'limit') {
+  chrome.runtime.sendMessage({ type: 'limits:check' }).catch(() => {});
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) chrome.runtime.sendMessage({ type: 'limits:check' }).catch(() => {});
+  });
   const site = (await getSettings()).sites.find(s => s.domain === domain);
   document.title = `${domain} blocked`;
   $('title').textContent = `Time's up for ${domain}`;
