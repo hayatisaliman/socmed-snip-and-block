@@ -4,6 +4,7 @@ import { guardTab, guardFeedTabs, refreshFeedRules, openPost, forgetTab, openLog
 import { rollover, scheduleReset, syncSiteRules, trackUsage, refreshTabTitle } from './background/limits.js';
 import { toggleUnblock, syncUnblockFocus, checkUnblock, unblockStatusFor } from './background/unblock.js';
 import { heartbeat, uninstallCode } from './background/helper.js';
+import { noteAdminBlock, retryAdminBlocked } from './background/adminblock.js';
 import { checkUpdate, reloadIfUpdated } from './background/updates.js';
 import { startCrawl, cancelCrawl, endCrawlWindow, handleRelay, onWindowRemoved } from './background/crawl.js';
 import { retrySummary, autoRetry } from './background/summarize.js';
@@ -16,6 +17,7 @@ async function tick() {
   await syncUnblockFocus();
   await trackUsage();
   await heartbeat();
+  await retryAdminBlocked();
 }
 
 async function clearCache() {
@@ -119,6 +121,7 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
 });
 
 chrome.tabs.onRemoved.addListener(forgetTab);
+chrome.webNavigation.onErrorOccurred.addListener(noteAdminBlock);
 
 chrome.tabs.onActivated.addListener(() => ready.then(syncUnblockFocus));
 chrome.windows.onFocusChanged.addListener(() => ready.then(syncUnblockFocus));
