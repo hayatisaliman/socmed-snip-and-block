@@ -1,5 +1,5 @@
 import { fmtClock } from '../lib/time.js';
-import { hostOf, isFeedHost, isViewerAllowed } from '../lib/sites.js';
+import { hostOf, isFeedHost, postKey } from '../lib/sites.js';
 import { UNBLOCK_MS, UNBLOCK_GAP_MS, getUnblock, unblockState } from '../lib/store.js';
 import { run, ALARMS, getSession, focusedTab } from './common.js';
 import { activeLoginTabs, refreshFeedRules, guardFeedTabs } from './access.js';
@@ -8,29 +8,25 @@ let timer = null;
 let chain = Promise.resolve();
 const serial = fn => (chain = chain.then(fn, fn));
 
-const postKey = url => {
-  const m = String(url).match(/^https:\/\/(?:www\.)?(?:x|twitter)\.com\/[^/]+\/status\/(\d+)/) || String(url).match(/^https:\/\/(?:www\.)?threads\.(?:com|net)\/@[^/]+\/post\/([A-Za-z0-9_-]+)/);
-  return m ? `${/status/.test(m[0]) ? 'x' : 'threads'}:${m[1]}` : null;
-};
-
-// poolKeys — ids of posts in the last run, which never count against the timer
+// poolKeys — ids of every scraped post, which never count against the timer
 async function poolKeys() {
-  const { rawPosts, digest } = await chrome.storage.local.get(['rawPosts', 'digest']);
-  const keys = new Set((rawPosts?.posts || []).map(p => p.id));
+  const { rawPosts, digest, readIds = [] } = await chrome.storage.local.get(['rawPosts', 'digest', 'readIds']);
+  const keys = new Set([...readIds, ...(rawPosts?.posts || []).map(p => p.id)]);
   for (const it of digest?.items || []) for (const p of [it.post, ...(it.similar || [])]) if (p) keys.add(p.id);
   return keys;
 }
 
-// viewingFeed — focused active tab or an audible tab is X/Threads, crawler and saved posts excluded
+const isScrapedPost = (url, pool) => pool.has(postKey(url));
+
+// viewingFeed — focused active tab or an audible tab is X/Threads, crawler and scraped posts excluded
 async function viewingFeed() {
   if ((await chrome.idle.queryState(60)) === 'locked') return false;
-  const { crawlTab, crawlWindow, viewerTabs } = await getSession();
+  const { crawlTab, crawlWindow } = await getSession();
   const pool = await poolKeys();
   const isFeed = t => {
     const url = t?.url || t?.pendingUrl || '';
     if (!t || t.id === crawlTab || t.windowId === crawlWindow || !isFeedHost(hostOf(url))) return false;
-    if (viewerTabs.includes(t.id) && isViewerAllowed(url)) return false;
-    return !pool.has(postKey(url));
+    return !isScrapedPost(url, pool);
   };
   if (isFeed(await focusedTab())) return true;
   return (await chrome.tabs.query({ audible: true })).some(isFeed);
@@ -101,7 +97,7 @@ export async function unblockStatusFor(tabId, url = '') {
   const u = await getUnblock();
   const st = unblockState(u);
   const s = await getSession();
-  const exempt = Boolean((run.crawl && tabId === s.crawlTab) || activeLoginTabs(s).includes(tabId) || (s.viewerTabs.includes(tabId) && isViewerAllowed(url)));
+  const exempt = Boolean((run.crawl && tabId === s.crawlTab) || activeLoginTabs(s).includes(tabId) || isScrapedPost(url, await poolKeys()));
   const endsAt = st.status === 'running' ? u.runningSince + UNBLOCK_MS - u.usedMs : 0;
   return { ...st, endsAt, exempt, cover: !exempt && st.status !== 'running' };
 }

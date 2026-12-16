@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { dayKey, nextReset, fmtDuration, usageTitle } from '../extension/lib/time.js';
-import { normalizeDomain, siteForHost, isViewerAllowed, isFeedHost } from '../extension/lib/sites.js';
+import { normalizeDomain, siteForHost, isViewerAllowed, isFeedHost, postKey } from '../extension/lib/sites.js';
 import { parseX, parseThreads } from '../extension/lib/parse.js';
 import { toDigestItems, compactPosts, buildRequest, thinkingConfig, rankByEngagement } from '../extension/lib/gemini.js';
 import { isNewer } from '../extension/lib/update.js';
@@ -452,4 +452,14 @@ test('platform lookup by host', async () => {
   assert.equal(platformForHost('youtube.com'), null);
   assert.equal(platformLabel('threads'), 'Threads');
   assert.deepEqual(AUTH_COOKIES, ['auth_token', 'sessionid']);
+});
+
+test('postKey matches parsed post ids', () => {
+  assert.equal(postKey('https://x.com/someone/status/123456'), 'x:123456');
+  assert.equal(postKey('https://twitter.com/someone/status/123456/photo/1'), 'x:123456');
+  assert.equal(postKey('https://x.com/i/web/status/987'), 'x:987');
+  assert.equal(postKey('https://www.threads.com/@someone/post/AbC_12-x'), 'threads:AbC_12-x');
+  assert.equal(postKey('https://threads.net/@someone/post/AbC?xmt=1'), 'threads:AbC');
+  assert.equal(postKey('https://x.com/home'), null);
+  assert.equal(postKey('https://www.threads.com/@someone'), null);
 });

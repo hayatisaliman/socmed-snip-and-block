@@ -33,6 +33,15 @@ export function isViewerAllowed(url) {
   return VIEWER_ALLOW.some(r => new RegExp(r).test(url));
 }
 
+// postKey — matches parse.js post ids, x:<rest_id> or threads:<code>
+export function postKey(url) {
+  const s = String(url || '');
+  const x = s.match(/^https:\/\/(?:www\.|mobile\.)?(?:x|twitter)\.com\/(?:i\/web|[^/?#]+)\/status\/(\d+)/);
+  if (x) return `x:${x[1]}`;
+  const t = s.match(/^https:\/\/(?:www\.)?threads\.(?:com|net)\/@[^/?#]+\/post\/([A-Za-z0-9_-]+)/);
+  return t ? `threads:${t[1]}` : null;
+}
+
 export function siteForHost(host, sites) {
   if (!host) return null;
   return sites.find(s => hostMatches(host, s.domain) && !s.exceptions.some(e => hostMatches(host, e))) || null;
